@@ -37,7 +37,17 @@ Fixed:
   script. Found/patch by Norbert Schlemmer. (John Rouillard)
 - change some internal classes to use __slots__ for hopefully a small
   performance improvement. (John Rouillard)
-  
+- issue2551413 - Broken MultiLink columns in CSV export. CSV export of
+  a multilink link "messages" that does not have a 'name' property
+  causes a crash. (found/fix by cmeerw; commit and better handling of
+  non-labeled multilink by John Rouillard)
+- in cgi/client.py, set self.language attribute when translator passed
+  into Client(). (John Rouillard)
+- issue2551393 -  Named searches lose their name in title when next
+  page is selected. (John Rouillard)
+- code cleanup replace bare except: with except Exception:. (patch by
+  Sense_wang (haosenwang1018) applied by John Rouillard)
+
 Features:
 
 - add support for authorized changes. User can be prompted to enter
@@ -54,9 +64,17 @@ Features:
   logging format. (John Rouillard)
 - the default logging format template includes an identifier unique
   for a request. This identifier (trace_id) can be use to identify
-  logs for a specific transaction. Logging also supports a
-  trace_reason log token with the url for a web request. The logging
-  format can be changed in config.ini. (John Rouillard)
+  logs for a specific transaction. Will use nanoid if installed, uses
+  uuid.uuid4 otherwise. Logging also supports a trace_reason log token
+  with the url for a web request. The logging format can be changed in
+  config.ini. (John Rouillard)
+- issue2551152 - added basic PGP setup/use info to admin_guide. (John
+  Rouillard)
+- add support for the 'justhtml' html 5 parser library for python >=
+  3.10. It is written in pure Python. Used to convert html emails into
+  plain text. Faster then beautifulsoup4 and it passes the html 5
+  standard browser test suite. Beautifulsoup is still supported. (John
+  Rouillard)
 
 2025-07-13 2.5.0
 

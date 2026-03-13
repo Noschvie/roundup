@@ -105,6 +105,7 @@ def add_message(msg_list, msg, escape=True):
     msg_list.append(msg)
     return msg_list  # for unittests
 
+
 # if set to False via interfaces.py do not log a warning when
 # xmlrpc is used and defusedxml is not installed.
 WARN_FOR_MISSING_DEFUSEDXML = True
@@ -451,9 +452,12 @@ class Client:
         self.env = env
         if translator is not None:
             self.setTranslator(translator)
-            # XXX we should set self.language to "translator"'s language,
-            # but how to get it ?
-            self.language = ""
+            # set self.language to "translator"'s language
+            try:
+                self.language = translator.info()["language"]
+            except (AttributeError, KeyError):
+                # info() missing or no language key
+                self.language = ""
         else:
             self.setTranslator(TranslationService.NullTranslationService())
             self.language = ""  # as is the default from determine_language
@@ -1395,8 +1399,9 @@ class Client:
 
         # allow Anonymous to view the "user" "register" template if they're
         # allowed to register
-        if (self.db.security.hasPermission('Register', self.userid, 'user')
-                and self.classname == 'user' and self.template == 'register'):
+        if (self.template == 'register' and self.classname == 'user'
+            and self.db.security.hasPermission('Register',
+                                               self.userid, 'user')):
             return
 
         # otherwise for everything else
@@ -1930,19 +1935,19 @@ class Client:
 
            Can be overridden by code in tracker's interfaces.py.
         """
-        
-        from roundup.anypy.vendored.cgi import MiniFieldStorage
+
+        from roundup.anypy.cgi_ import MiniFieldStorage
 
         original_action = self.form['@action'].value if '@action' \
             in self.form else ""
         original_template = self.template
 
         self.template = 'reauth'
-        self.form.list = [ x for x in self.form.list
-                           if x.name not in ('@action',
-                                             '@csrf',
-                                             '@template'
-                                             )]
+        self.form.list = [x for x in self.form.list
+                          if x.name not in ('@action',
+                                            '@csrf',
+                                            '@template'
+                                            )]
 
         # save the action and template used when the Reauth as
         # triggered. Will be used to resolve the change by the reauth
