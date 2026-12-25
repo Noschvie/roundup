@@ -29,6 +29,7 @@ concurrency:
 
 jobs:
   Anchore-Build-Scan:
+    name: Anchore scan
     if: "!contains(github.event.head_commit.message, 'no-github-ci')"
     permissions:
       contents: read # for actions/checkout to fetch code
@@ -37,22 +38,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - name: Checkout the code
-      uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: Build the Docker image
       run: docker pull python:3-alpine; docker build . --file scripts/Docker/Dockerfile --tag localbuild/testimage:latest
     - name: List the Docker image
       run: docker image ls
     - name: Run the Anchore scan action itself with GitHub Advanced Security code scanning integration enabled
-      uses: anchore/scan-action@7037fa011853d5a11690026fb85feee79f4c946c # 7.3.2
+      uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
       id: scan
       with:
         image: "localbuild/testimage:latest"
         fail-build: true
     - name: Upload Anchore Scan Report
       if: always()
-      uses: github/codeql-action/upload-sarif@b1e4dc3db58c9601794e22a9f6d28d45461b9dbf # v2.22.0
+      uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
       with:
         sarif_file: ${{ steps.scan.outputs.sarif }}
     - name: Inspect action SARIF report
       if: always()
-      run: cat ${{ steps.scan.outputs.sarif }}
+      run: cat ${STEPS_SCAN_OUTPUTS_SARIF}
+      env:
+        STEPS_SCAN_OUTPUTS_SARIF: ${{ steps.scan.outputs.sarif }}

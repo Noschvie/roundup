@@ -19,6 +19,7 @@
 """
 __docformat__ = 'restructuredtext'
 
+import hmac
 import os
 import re
 import string
@@ -101,7 +102,7 @@ except ImportError:
     def xor_bytes(left, right):
         "perform bitwise-xor of two byte-strings"
         return _bjoin(bchr(bord(l) ^ bord(r))
-                      for l, r in zip(left, right))  # noqa: E741
+                      for l, r in zip(left, right, strict=True))  # noqa: E741
 
     def _pbkdf2(password, salt, rounds, keylen, sha=sha1):
         if sha not in [sha1, sha512]:
@@ -200,6 +201,17 @@ def pbkdf2(password, salt, rounds, keylen):
 
 class PasswordValueError(ValueError):
     """ The password value is not valid """
+    pass
+
+
+class PasswordNotEncrypted(ValueError):
+    """ The password value is not in encrypted form """
+    pass
+
+
+class PasswordPlaceholderValue(ValueError):
+    """ The password value is a placeholder not a valid plaintext
+        password or a packed encrypted value."""
     pass
 
 
@@ -359,16 +371,15 @@ class JournalPassword:
         if isinstance(other, self.__class__):
             if self.scheme != other.scheme:
                 return False
-            return self.password == other.password
+            return hmac.compare_digest(self.password,other.password)
 
         # assume password is plaintext
         if self.password is None:
             raise ValueError('Password not set')
-        return self.password == encodePassword(other, self.scheme,
-                                               self.password or None)
-
-    def __ne__(self, other):
-        return not self.__eq__(other)
+        return hmac.compare_digest(self.password,
+                                   encodePassword(other, self.scheme,
+                                                  self.password or None)
+                                   )
 
 
 class Password(JournalPassword):
@@ -402,6 +413,12 @@ class Password(JournalPassword):
     known_schemes = ["PBKDF2S5"] + experimental_schemes + \
         deprecated_schemes
 
+    # centralize all placeholder values for passwords. Code in
+    # other files requires '[' as first char of placeholder_tmpl.
+    placeholder_tmpl = "[password hidden scheme %s]"
+    # provide a value when the password is None
+    none_placeholder = placeholder_tmpl % known_schemes[0]
+
     def __init__(self, plaintext=None, scheme=None, encrypted=None,
                  strict=False, config=None):
         """Call setPassword if plaintext is not None."""
@@ -419,6 +436,16 @@ class Password(JournalPassword):
     def __repr__(self):
         return self.__str__()
 
+    @classmethod
+    def is_placeholder(cls, value):
+        for scheme in cls.known_schemes:
+            if value == cls.placeholder_tmpl % scheme:
+                return True
+        return False
+
+    def placeholder(self):
+        return self.placeholder_tmpl % self.scheme
+
     def needs_migration(self, config):
         """ Password has insecure scheme or other insecure parameters
             and needs migration to new password scheme
@@ -430,21 +457,10 @@ class Password(JournalPassword):
 
         if rounds < 1000:
             return True
-
-        if (self.scheme == "PBKDF2"):
+        if self.scheme in ["PBKDF2S5", "PBKDF2"]:
             new_rounds = config.PASSWORD_PBKDF2_DEFAULT_ROUNDS
-            if ("pytest" in sys.modules and
-                "PYTEST_CURRENT_TEST" in os.environ):
-                if ("PYTEST_USE_CONFIG" in os.environ):
-                    new_rounds = config.PASSWORD_PBKDF2_DEFAULT_ROUNDS
-                else:
-                    # for testing
-                    new_rounds = 1000
-            if rounds < int(new_rounds):
-                return True
-
-        if (self.scheme == "PBKDF2S5"):
-            new_rounds = config.PASSWORD_PBKDF2_DEFAULT_ROUNDS
+            # PYTEST_CURRENT_TEST is set when pytest is running
+            # a test case.
             if ("pytest" in sys.modules and
                 "PYTEST_CURRENT_TEST" in os.environ):
                 if ("PYTEST_USE_CONFIG" in os.environ):
@@ -467,8 +483,7 @@ class Password(JournalPassword):
             self.password = m.group(2)
             self.plaintext = None
         else:
-            # currently plaintext - encrypt
-            self.setPassword(encrypted, scheme, config=config)
+            raise PasswordNotEncrypted
         if strict and self.scheme not in self.known_schemes:
             raise PasswordValueError("Unknown encryption scheme: %r" %
                                      (self.scheme,))

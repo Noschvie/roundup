@@ -43,7 +43,7 @@ except ImportError:
     skip_justhtml = mark_class(pytest.mark.skip(
         reason="Skipping justhtml tests: 'justhtml' not installed"))
 
-from roundup.anypy.email_ import message_from_bytes
+from email import message_from_bytes
 from roundup.anypy.strings import b2s, u2s, s2b
 from roundup.scripts.roundup_mailgw import parse_arguments
 
@@ -59,12 +59,6 @@ from roundup import init, instance, password, __version__
 #import db_test_base
 from roundup.test import memorydb
 from .cmp_helper import StringFragmentCmpHelper
-
-def expectedFailure(method):
-    """ For marking a failing test.
-        This will *not* run the test and return success instead.
-    """
-    return lambda x: 0
 
 
 def get_body(message):
@@ -1964,7 +1958,7 @@ _______________________________________________________________________
 
     def testNosyMessageCcBccEtc(self):
         self.doNewIssue()
-        oldvalues = self.db.getnode('issue', '1').copy()
+        oldvalues = {}  # post roundup 2.7 oldvalues only changed props
         oldvalues['assignedto'] = None
         # reconstruct old behaviour: This would reuse the
         # database-handle from the doNewIssue above which has committed
@@ -2063,7 +2057,7 @@ _______________________________________________________________________
         def note_filter(original_note, issue_id, db, newvalues, oldvalues):
             return 'This content came from note_filter().'
         self.doNewIssue()
-        oldvalues = self.db.getnode('issue', '1').copy()
+        oldvalues = {}  # post roundup 2.7 oldvalues only changed props
         oldvalues['assignedto'] = None
         # reconstruct old behaviour: This would reuse the
         # database-handle from the doNewIssue above which has committed
@@ -2117,7 +2111,7 @@ _______________________________________________________________________
 
     def testPropertyChangeOnly(self):
         self.doNewIssue()
-        oldvalues = self.db.getnode('issue', '1').copy()
+        oldvalues = {}  # post roundup 2.7 oldvalues only changed props
         oldvalues['assignedto'] = None
         # reconstruct old behaviour: This would reuse the
         # database-handle from the doNewIssue above which has committed
@@ -2170,14 +2164,15 @@ _______________________________________________________________________
 
     def testNosyMessageSettingSubject(self):
         self.doNewIssue()
-        oldvalues = self.db.getnode('issue', '1').copy()
+        oldvalues = {}  # post roundup 2.7 oldvalues only changed props
         oldvalues['assignedto'] = None
+        oldvalues['status'] = '1'
         # reconstruct old behaviour: This would reuse the
         # database-handle from the doNewIssue above which has committed
         # as user "Chef". So we close and reopen the db as that user.
         #self.db.close() actually don't close 'cos this empties memorydb
         self.db = self.instance.open('Chef')
-        self.db.issue.set('1', assignedto=self.chef_id)
+        self.db.issue.set('1', assignedto=self.chef_id, status='2')
         self.db.commit()
         self.db.issue.nosymessage('1', None, oldvalues, subject="test")
 
@@ -2198,7 +2193,7 @@ To: chef@bork.bork.bork, richard@test.test
 From: "Bork, Chef" <issue_tracker@your.tracker.email.domain.example>
 X-Roundup-Name: Roundup issue tracker
 X-Roundup-Loop: hello
-X-Roundup-Issue-Status: unread
+X-Roundup-Issue-Status: deferred
 X-Roundup-Version: 1.3.3
 X-Roundup-Issue-Id: 1
 In-Reply-To: <dummy_test_message_id>
@@ -2213,6 +2208,7 @@ Change by Bork, Chef <chef@bork.bork.bork>:
 
 ----------
 assignedto:  -> Chef
+status: unread -> deferred
 
 _______________________________________________________________________
 Roundup issue tracker <issue_tracker@your.tracker.email.domain.example>
@@ -3706,7 +3702,7 @@ sig
 
     # This fails because the sig isn't removed (we currently remove the
     # sig only if the delimiter is the first line in a section)
-    @expectedFailure
+    @pytest.mark.xfail(reason="OK: sig not removed - delim not first section line")
     def testEmailQuotingRemove3(self):
         self.instance.config.EMAIL_KEEP_QUOTED_TEXT = 'yes'
         self.innerTestQuoting(self.thirdquotingtest,

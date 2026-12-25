@@ -147,7 +147,7 @@ class Permission:
                    if None this is an item or klass access check.
             userid - number that is id for user.
             itemid - id for classname. e.g. 3 in issue3. If missing this is
-                 a class access check, otherwies it's a object access check.
+                 a class access check, otherwise it's a object access check.
         '''
 
         if permission != self.name:
@@ -210,6 +210,11 @@ class Permission:
             self.klass, self.properties, self.check,
             self.limit_perm_to_props_only)
 
+    def pretty(self):
+        return '<Permission 0x%x name=%r,class=%r,properties=%r,check=%r,limit_to_props_only=%r>' % (id(self), self.name,
+            self.klass, self.properties, self.check,
+            self.limit_perm_to_props_only)
+
     def __eq__(self, other):
         if self.name != other.name:
             return False
@@ -222,9 +227,6 @@ class Permission:
 
         # match
         return True
-
-    def __ne__(self, other):
-        return not self.__eq__(other)
 
     def __getitem__(self, index):
         return (self.name, self.klass, self.properties, self.check,
@@ -366,7 +368,7 @@ class Security:
         self.addRole(name="Anonymous", description="An anonymous user")
 
         # default permissions - Admin may do anything
-        for perm_name in 'create edit restore retire view'.split():
+        for perm_name in ['create', 'edit', 'restore', 'retire', 'view']:
             p = self.addPermission(name=perm_name.title(),
                                    description="User may %s everything" %
                                    perm_name)

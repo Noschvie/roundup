@@ -1,3 +1,4 @@
+# ruff: noqa: SIM108
 """This module defines a redis based store that's used by
 the CGI interface to store session and one-time-key
 information.
@@ -18,15 +19,20 @@ to read when viewing (using redis-cli).
 """
 __docformat__ = 'restructuredtext'
 
-import marshal
-import redis
 import time
 
-from roundup.anypy.html import html_escape as escape
+import redis
 
+import roundup.anypy.marshal_ as marshal
+from roundup.anypy.html import html_escape as escape
+from roundup.backends.sessions_common import SessionCommon
 from roundup.i18n import _
 
-from roundup.backends.sessions_common import SessionCommon
+# FIXME: document how admin can change this
+# to repr/eval using interfaces.py or other method.
+# binary serialized data is not readable when debugging.
+tostr = marshal.dumps
+todict = marshal.loads
 
 
 class BasicDatabase(SessionCommon):
@@ -35,13 +41,7 @@ class BasicDatabase(SessionCommon):
         Keys are id strings, values are automatically marshalled data.
     '''
     name = None
-    default_lifetime = 60*60*24*7  # 1 week
-
-    # FIXME: figure out how to allow admin to change this
-    # to repr/eval using interfaces.py or other method.
-    # marshalled data is not readable when debugging.
-    tostr = marshal.dumps
-    todict = marshal.loads
+    default_lifetime = 60 * 60 * 24 * 7  # 1 week
 
     def __init__(self, db):
         self.config = db.config
@@ -78,14 +78,14 @@ class BasicDatabase(SessionCommon):
             raise KeyError(_('Key %(key)s not found in %(name)s '
                              'database.') % {"name": self.name,
                                             "key": escape(infoid)})
-        return self.todict(v)[value]
+        return todict(v)[value]
 
     def getall(self, infoid):
         '''return all values associated with a key'''
         try:
             d = self.redis.get(self.makekey(infoid))
             if d is not None:
-                d = self.todict(d)
+                d = todict(d)
             else:
                 d = {}
             del d['__timestamp']
@@ -98,7 +98,8 @@ class BasicDatabase(SessionCommon):
                              'database.') % {"name": self.name,
                                             "key": escape(infoid)})
 
-        ''' def set_no_tranaction(self, infoid, **newvalues):
+    '''
+    def set_no_transaction(self, infoid, **newvalues):
         """ this is missing transaction and may be affected by
             a race condition on update. This will work for
             redis-like embedded databases that don't support
@@ -108,7 +109,7 @@ class BasicDatabase(SessionCommon):
         timestamp=None
         values = self.redis.get(infoid)
         if values is not None:
-            values = self.todict(values)
+            values = todict(values)
         else:
             values={}
         try:
@@ -128,9 +129,9 @@ class BasicDatabase(SessionCommon):
 
         values.update(newvalues)
 
-        self.redis.set(infoid, self.tostr(values))
+        self.redis.set(infoid, tostr(values))
         self.redis.expireat(infoid, int(values['__timestamp']))
-        '''
+    '''
 
     def set(self, infoid, **newvalues):
         """ Implement set using watch/multi/exec to get some
@@ -151,7 +152,7 @@ class BasicDatabase(SessionCommon):
                 transaction.watch(infoid)
                 values = transaction.get(infoid)
                 if values is not None:
-                    values = self.todict(values)
+                    values = todict(values)
                 else:
                     values = {}
 
@@ -174,7 +175,7 @@ class BasicDatabase(SessionCommon):
                 values.update(newvalues)
 
                 transaction.multi()
-                transaction.set(infoid, self.tostr(values))
+                transaction.set(infoid, tostr(values))
                 transaction.expireat(infoid, int(values['__timestamp']))
                 try:
                     # assume this works or raises an WatchError

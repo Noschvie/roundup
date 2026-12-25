@@ -499,6 +499,8 @@ class TrackerConfig(unittest.TestCase):
         
     backend = 'anydbm'
 
+    nonce = "JJxyzzy"  # use a real nonce at some point
+    
     def setUp(self):
         self.dirname = '_test_instance'
         # set up and open a tracker
@@ -1578,7 +1580,7 @@ E           roundup.configuration.ParsingOptionError: Error in _test_instance/co
     def testIniFileLoggerConfig(self):
 
         # good base test case
-        config1 = dedent("""
+        config1 = dedent(f"""
         [loggers]
         keys=root,roundup,roundup.http,roundup.hyperdb,actions,schema,extension,detector
 
@@ -1646,12 +1648,12 @@ E           roundup.configuration.ParsingOptionError: Error in _test_instance/co
 
         [handler_rotate]
         class=logging.handlers.RotatingFileHandler
-        args=('roundup.log','a', 512000, 2)
+        args=('roundup_test-{self.nonce}.log','a', 512000, 2)
         formatter=basic
 
         [handler_rotate_weblog]
         class=logging.handlers.RotatingFileHandler
-        args=('httpd.log','a', 512000, 2)
+        args=('httpd_test-{self.nonce}.log','a', 512000, 2)
         formatter=plain
 
         [formatters]
@@ -1721,7 +1723,7 @@ E           roundup.configuration.ParsingOptionError: Error in _test_instance/co
 
         output = cm.exception.args[0].replace(r'\\','\\')
 
-        if sys.version_info >= (3, 12, 0):
+        if sys.version_info >= (3, 11, 4):
             expected = (
                 "Error loading logging config from %(filename)s.\n\n"
                 "   RuntimeError: %(filename)s is invalid: Source contains parsing errors: "
@@ -1731,7 +1733,6 @@ E           roundup.configuration.ParsingOptionError: Error in _test_instance/co
                 {"filename": log_config_filename})
 
         else: # 3.7 <= x < 3.12.0
-
             expected = (
                 "Error loading logging config from %(filename)s.\n\n"
                 "   ParsingError: Source contains parsing errors: "
@@ -1742,7 +1743,7 @@ E           roundup.configuration.ParsingOptionError: Error in _test_instance/co
 
         self.assertEqual(output, expected)
         self.reset_logging()
-        
+
         # handler = basic to handler = basi
         test_config = config1.replace("handlers=basic\n", "handlers=basi\n", 1)
         with open(log_config_filename, "w") as log_config_file:
@@ -1794,7 +1795,7 @@ E           roundup.configuration.ParsingOptionError: Error in _test_instance/co
 
         with self.assertRaises(configparser.DuplicateOptionError) as cm:
             config = self.db.config.init_logging()
- 
+
         # verify that logging was reset
         # default log config doesn't define handlers for roundup.http
         self.assertEqual(len(logging.getLogger('roundup.http').handlers), 0)
@@ -1806,7 +1807,12 @@ E           roundup.configuration.ParsingOptionError: Error in _test_instance/co
              {"filename": log_config_filename})
         )
         self.reset_logging()
-                
+
+        for logfile in ['roundup_test-%(nonce)s.log' % {"nonce": self.nonce},
+                        'httpd_test-%(nonce)s.log' % {"nonce": self.nonce} ]:
+            if os.path.exists(logfile):
+                os.remove(logfile)
+
     def test_missing_logging_config_file(self):
         saved_config = self.db.config['LOGGING_CONFIG']
 

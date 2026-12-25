@@ -36,7 +36,7 @@ except ImportError:
     myutc = UTC()
 
 from roundup.cgi.exceptions import *
-from roundup.hyperdb import HyperdbValueError
+from roundup.hyperdb import HyperdbValueError, Class
 from roundup.exceptions import *
 from roundup import password, hyperdb
 from roundup.rest import RestfulInstance, calculate_etag
@@ -275,7 +275,7 @@ class TestCase():
                 self.claim['user:emailnorest'], self.old_secret,
                 algorithm='HS256'))
 
-        self.db.tx_Source = 'web'
+        self.db.tx_Source = 'rest'
 
         self.db.issue.addprop(tx_Source=hyperdb.String())
         self.db.issue.addprop(anint=hyperdb.Integer())
@@ -284,6 +284,17 @@ class TestCase():
         self.db.issue.addprop(requireme=hyperdb.String(required=True))
         self.db.user.addprop(issue=hyperdb.Link('issue'))
         self.db.msg.addprop(tx_Source=hyperdb.String())
+
+        # add ability to View and Edit user property issue
+        for mode in ('View', 'Edit'):
+            user_issue__perms = self.db.security.addPermission(
+                name=mode,
+                klass='user',
+                properties=('issue',),
+                check=lambda db, userid, itemid: userid == itemid,
+                description="Allow user to %s issue property" % mode,
+                props_only=False)
+            self.db.security.addPermissionToRole('User', user_issue__perms)
 
         self.db.post_init()
 
@@ -1281,6 +1292,33 @@ class TestCase():
                          results['data']['collection'])
         self.assertEqual(len(results['data']['collection']), 2)
 
+    def testBrokenPaginationParam(self):
+        """
+        Test error if @page... is not @page_size or @page_index.
+        """
+        # create sample data
+        for i in range(0, random.randint(8,15)):
+            self.db.issue.create(title='foo' + str(i))
+
+        base_url="http://tracker.example/cgi-bin/roundup.cgi/" \
+                 "bugs/rest/data/issue"
+
+        # Get error retrieving page 1 using @page_foo
+        form = cgi.FieldStorage()
+
+        # Make sure we accept good params. Keep good params first.
+        form.list = [
+            cgi.MiniFieldStorage('@page_size', '10'),
+            cgi.MiniFieldStorage('@page_index', '1'),
+            cgi.MiniFieldStorage('@page_foo', '1')
+        ]
+        results = self.server.get_collection('issue', form)
+        print(results)
+        self.assertEqual(self.dummy_client.response_code, 400)
+        self.assertIn('Invalid query parameter @page_foo.',
+                      results['error']['msg'].args[0])
+
+        
     def testPagination(self):
         """
         Test pagination. page_size is required and is an integer
@@ -1318,8 +1356,8 @@ class TestCase():
         # Retrieve page 1
         form = cgi.FieldStorage()
         form.list = [
-            cgi.MiniFieldStorage('@page_size', page_size),
-            cgi.MiniFieldStorage('@page_index', 1)
+            cgi.MiniFieldStorage('@page_size', str(page_size)),
+            cgi.MiniFieldStorage('@page_index', '1')
         ]
         results = self.server.get_collection('issue', form)
         self.assertEqual(self.dummy_client.response_code, 200)
@@ -1339,8 +1377,8 @@ class TestCase():
         # Retrieve page 2
         form = cgi.FieldStorage()
         form.list = [
-            cgi.MiniFieldStorage('@page_size', page_size),
-            cgi.MiniFieldStorage('@page_index', 2)
+            cgi.MiniFieldStorage('@page_size', str(page_size)),
+            cgi.MiniFieldStorage('@page_index', '2')
         ]
         results = self.server.get_collection('issue', form)
         self.assertEqual(self.dummy_client.response_code, 200)
@@ -1365,8 +1403,8 @@ class TestCase():
         # Retrieve page 3
         form = cgi.FieldStorage()
         form.list = [
-            cgi.MiniFieldStorage('@page_size', page_size),
-            cgi.MiniFieldStorage('@page_index', 3)
+            cgi.MiniFieldStorage('@page_size', str(page_size)),
+            cgi.MiniFieldStorage('@page_index', '3')
         ]
         results = self.server.get_collection('issue', form)
         self.assertEqual(self.dummy_client.response_code, 200)
@@ -1384,7 +1422,7 @@ class TestCase():
         # Should start at page 1
         form = cgi.FieldStorage()
         form.list = [
-            cgi.MiniFieldStorage('@page_size', page_size),
+            cgi.MiniFieldStorage('@page_size', str(page_size)),
         ]
         results = self.server.get_collection('issue', form)
         self.assertEqual(self.dummy_client.response_code, 200)
@@ -1909,7 +1947,7 @@ class TestCase():
         (output_type, uri, error) = dof("/rest/data/issue")
 
         self.assertEqual(self.server.client.response_code, 406)
-        self.assertIn(b"Requested content type(s) 'application/zot; version=1; q=0.5' not available.\nAcceptable mime types are: */*, application/json",
+        self.assertIn(b"Requested content type(s) 'application/zot; version=1; q=0.5' not available.\nAcceptable mime types are: */*, application/*, application/json",
                       s2b(error['error']['msg']))
 
         # simulate: /rest/data/issue works, multiple acceptable output, one
@@ -1985,7 +2023,7 @@ class TestCase():
         self.assertEqual(self.server.client.response_code, 400)
         self.assertEqual(output_type, None)
         self.assertEqual(uri, "/rest/data/issue")
-        self.assertIn('Unable to parse Accept Header. Invalid media type: Xyzzy I am not a mime. Acceptable types: */*, application/json', error['error']['msg'])
+        self.assertIn('Unable to parse Accept Header. Invalid media type: Xyzzy I am not a mime. Acceptable types: */*, application/*, application/json', error['error']['msg'])
 
         # test 5 accept mimetype is ok, param is not
         headers={"accept": "*/*; foo",
@@ -2007,7 +2045,7 @@ class TestCase():
         self.assertEqual(self.server.client.response_code, 400)
         self.assertEqual(output_type, None)
         self.assertEqual(uri, "/rest/data/issue")
-        self.assertIn('Unable to parse Accept Header. Invalid param: foo. Acceptable types: */*, application/json', error['error']['msg'])
+        self.assertIn('Unable to parse Accept Header. Invalid param: foo. Acceptable types: */*, application/*, application/json', error['error']['msg'])
 
         # test 6: test paths:
         #
@@ -2144,7 +2182,7 @@ class TestCase():
                  "output_type": None,
                  "uri": "/rest/data/file/1/binary_content",
                  "error": {'error': 
-                           {'status': 406, 'msg': "Requested content type(s) 'image/svg+html' not available.\nAcceptable mime types are: */*, application/octet-stream, image/png"}},
+                           {'status': 406, 'msg': "Requested content type(s) 'image/svg+html' not available.\nAcceptable mime types are: */*, application/octet-stream, image/*, image/png"}},
                  "has_nosniff": False,
                 }),
             (# use wildcard accept and get back msg's actual mime type
@@ -2199,16 +2237,16 @@ class TestCase():
                 {"path": "/rest/data/msg/2/binary_content",
                  "accept": "*/*",
                  "response_code": "",
-                 "output_type": "text/*",
+                 "output_type": "text/plain",
                  "uri": "/rest/data/msg/2/binary_content",
                  "error": None,
                  "has_nosniff": True,
                 }),
-            (# use text/* and get back text/*
+            (# use text/* and get back text/plain
                 {"path": "/rest/data/msg/2/binary_content",
                  "accept": "text/*",
                  "response_code": "",
-                 "output_type": "text/*",
+                 "output_type": "text/plain",
                  "uri": "/rest/data/msg/2/binary_content",
                  "error": None,
                  "has_nosniff": True,
@@ -2221,7 +2259,7 @@ class TestCase():
                  "uri": "/rest/data/msg/2/binary_content",
                  "error": {'error': 
                            {'status': 406, 'msg':
-                            "Requested content type(s) 'text/markdown' not available.\nAcceptable mime types are: */*, application/octet-stream, text/*"}},
+                            "Requested content type(s) 'text/markdown' not available.\nAcceptable mime types are: */*, application/octet-stream, text/*, text/plain"}},
                  "has_nosniff": False,
                 }),
             (# use error accept and get back error
@@ -2232,7 +2270,7 @@ class TestCase():
                  "uri": "/rest/data/msg/1/binary_content",
                  "error": {'error':
                            {'status': 400, 'msg':
-                            'Unable to parse Accept Header. Invalid media type: q=2. Acceptable types: */*, application/json'}},
+                            'Unable to parse Accept Header. Invalid media type: q=2. Acceptable types: */*, application/*, application/json'}},
                  "has_nosniff": False,
                  }),
             (# use text/* but override with extension of .json get back json
@@ -2308,6 +2346,10 @@ class TestCase():
             "REQUEST_METHOD": "GET"
         }
 
+        # inject the caplog 'roundup' logger into client.
+        # otherwise this test fails.
+        # client logger instance was initialized without caplog
+        client.logger = logging.getLogger('roundup')
 
         with self._caplog.at_level(logging.ERROR, logger="roundup"):
             with self.assertRaises(AttributeError) as exc:
@@ -2322,6 +2364,7 @@ class TestCase():
         #       'Invalid self.form found (please report to the '
         #       'roundup-users mailing list): []')]
         log = self._caplog.record_tuples[:]
+        print(log)
         self.assertIn("Invalid self.form found", log[0][2])
 
     def testDispatchBadAccept(self):
@@ -2358,7 +2401,7 @@ class TestCase():
         print(results)
         json_dict = json.loads(b2s(results))
         self.assertEqual(self.server.client.response_code, 406)
-        self.assertIn("Requested content type(s) 'application/zot; version=1; q=0.5' not available.\nAcceptable mime types are: */*, application/json",
+        self.assertIn("Requested content type(s) 'application/zot; version=1; q=0.5' not available.\nAcceptable mime types are: */*, application/*, application/json",
                       json_dict['error']['msg'])
 
         # simulate: /rest/data/issue works, multiple acceptable output, one
@@ -2439,7 +2482,7 @@ class TestCase():
         print(results)
         self.assertEqual(self.server.client.response_code, 400)
         json_dict = json.loads(b2s(results))
-        self.assertIn('Unable to parse Accept Header. Invalid media type: Xyzzy I am not a mime. Acceptable types: */*, application/json', json_dict['error']['msg'])
+        self.assertIn('Unable to parse Accept Header. Invalid media type: Xyzzy I am not a mime. Acceptable types: */*, application/*, application/json', json_dict['error']['msg'])
 
         # test 5 accept mimetype is ok, param is not
         headers={"accept": "*/*; foo",
@@ -2463,7 +2506,7 @@ class TestCase():
         print(results)
         self.assertEqual(self.server.client.response_code, 400)
         json_dict = json.loads(b2s(results))
-        self.assertIn('Unable to parse Accept Header. Invalid param: foo. Acceptable types: */*, application/json', json_dict['error']['msg'])
+        self.assertIn('Unable to parse Accept Header. Invalid param: foo. Acceptable types: */*, application/*, application/json', json_dict['error']['msg'])
 
     @skip_on_py2
     def testBadJson(self):
@@ -2693,6 +2736,10 @@ class TestCase():
         # invalid origin, no credentials allowed.
         self.assertNotIn("Access-Control-Allow-Credentials",
                          self.server.client.additional_headers)
+        self.assertIn("ETag",
+                         self.server.client.additional_headers)
+        self.assertIn('@etag', json.loads(results)['data'])
+
         self.assertEqual(self.server.client.response_code, 200)
         results = self.server.get_element('user', self.joeid, self.empty_form)
         self.assertEqual(self.dummy_client.response_code, 200)
@@ -3688,7 +3735,7 @@ class TestCase():
         etag = calculate_etag(self.db.user.getnode(self.joeid),
                               self.db.config['WEB_SECRET_KEY'])
         form.list = [
-            cgi.MiniFieldStorage('creator', '3'),
+            cgi.MiniFieldStorage('creator', '1'),
             cgi.MiniFieldStorage('realname', 'Joe Doe'),
             cgi.MiniFieldStorage('@etag', etag)
         ]
@@ -3697,6 +3744,125 @@ class TestCase():
         results = self.server.get_element('user', self.joeid, self.empty_form)
         self.assertEqual(self.dummy_client.response_code, 200)
         self.assertEqual(results['data']['attributes']['realname'], 'Joe Doe')
+
+        # User can't change protected fields. If the protected field's
+        # db value is the same as the requested value, it's ignored.
+        # A put with a protected field that is a no-op is accepted but
+        # a change is rejected.  This test tries to change the
+        # creator.
+
+        # Do a GET request with @verbose=0 to get attributes in a
+        # format we can put.
+        form_w_protected_get = cgi.FieldStorage()
+        form_w_protected_get.list = [
+            cgi.MiniFieldStorage('@protected', 'true'),
+            cgi.MiniFieldStorage('@verbose', '0'),
+        ]
+        original_value = self.server.get_element('user', self.joeid,
+                                                 form_w_protected_get)
+        # FIXME: in web interface, user is blocked from seeing their
+        # roles. In API, (REST/XMLrpc) they can. There is no write
+        # access to roles for user. If we reflect the GET, it will
+        # error. How to handle when read and write perms ae different
+        # is an open question.  For testing, remove roles.
+        del original_value['data']['attributes']['roles']
+
+        form_protected = cgi.FieldStorage()
+        etag = original_value['data']['@etag']
+
+        # password is an issue, can't round trip it as it has the value
+        # '[password hidden scheme PBKDF2S5]'
+        # remove creator as we will add our own later.
+        form_protected.list = [cgi.MiniFieldStorage(k, v)
+                     for k,v in original_value['data']['attributes'].items()
+                     if k not in {'creator'}]
+
+        form_protected.list = (form_protected.list +
+                               [cgi.MiniFieldStorage('@etag', etag),
+                                cgi.MiniFieldStorage('creator', '3')])
+        results = self.server.put_element('user', self.joeid, form_protected)
+        print(results['error']['msg'])
+        self.assertEqual(self.dummy_client.response_code, 400)
+        self.assertEqual(results['error']['msg'].args[0],
+                         Class.format_reserved_prop_error(('creator',)))
+
+        reflect_form = cgi.FieldStorage()
+        # verify that password is the placeholder value
+        self.assertEqual(original_value['data']['attributes']['password'],
+                         "[password hidden scheme PBKDF2S5]")
+
+        # and verify that real password is in db
+        self.assertTrue(self.db.user.get(self.joeid, 'password') == 'random')
+        
+        reflect_form.list = [cgi.MiniFieldStorage(k, v)
+                     for k,v in original_value['data']['attributes'].items()]
+        reflect_form.list.append(cgi.MiniFieldStorage('@etag', etag))
+        results = self.server.put_element('user', self.joeid, reflect_form)
+        print(results)
+        self.assertEqual(self.dummy_client.response_code, 200)
+        # verify true db password is unchanged.
+        self.assertTrue(self.db.user.get(self.joeid, 'password') == 'random')
+        # we just reflected the original node so no changes.
+        self.assertEqual(results['data']['attribute'], {})
+
+        # change password - using plaintext value
+        reflect_form.list = [cgi.MiniFieldStorage(k, v)
+                     for k,v in original_value['data']['attributes'].items()
+                             if k not in {'password'}]
+        reflect_form.list.append(cgi.MiniFieldStorage('@etag', etag))
+        reflect_form.list.append(cgi.MiniFieldStorage(
+            'password', "not-random"))
+        results = self.server.put_element('user', self.joeid, reflect_form)
+        print(results)
+        self.assertEqual(self.dummy_client.response_code, 200)
+        # verify db password is changed.
+        self.assertTrue(self.db.user.get(self.joeid, 'password') ==
+                        'not-random')
+        # we changed password - since the person getting the response
+        # already had the plain text password, they get the encrypted
+        # value if they want to verify.
+        print(results['data']['attribute'])
+        self.assertEqual(results['data']['attribute'],
+                         {'password':
+                          self.db.user.get(self.joeid, 'password')})
+
+        # re-initialize original_value since database data has changed
+        # and activity at least is different.
+        original_value = self.server.get_element('user', self.joeid,
+                                                 form_w_protected_get)
+        del original_value['data']['attributes']['roles'] # see above for why
+
+        # change password - using raw encrypted form
+        etag = original_value['data']['@etag']
+
+        reflect_form.list = [cgi.MiniFieldStorage(k, v)
+                     for k,v in original_value['data']['attributes'].items()
+                             if k not in {'password'}]
+        reflect_form.list.append(cgi.MiniFieldStorage('@etag', etag))
+        reflect_form.list.append(cgi.MiniFieldStorage(
+            'password', str(password.Password('random'))))
+        results = self.server.put_element('user', self.joeid, reflect_form)
+        print(results)
+        self.assertEqual(self.dummy_client.response_code, 200)
+        # verify db password is changed.
+        self.assertTrue(self.db.user.get(self.joeid, 'password') ==
+                        'random')
+        # we changed password - since the person getting the response
+        # already had the plain text password, they get the encrypted
+        # value if they want to verify.
+        print(results['data']['attribute'])
+        self.assertEqual(results['data']['attribute'],
+                         {'password':
+                          self.db.user.get(self.joeid, 'password')})
+
+        # force reset the password for other tests.
+        self.db.user.set(self.joeid, password=password.Password('random'))
+        
+        # re initialize original_value since database data has changed
+        # and activity at least is different.
+        original_value = self.server.get_element('user', self.joeid,
+                                                 form_w_protected_get)
+        del original_value['data']['attributes']['roles'] # see above for why
 
         # We are joe, so check we can't change admin's details
         results = self.server.put_element('user', '1', form)
@@ -3727,6 +3893,32 @@ class TestCase():
         self.assertEqual(self.dummy_client.response_code, 200)
         self.assertEqual(results['data']['attributes']['realname'], 'Joe Doe')
 
+    def testPutQuietElement(self):
+        """Verify that a quiet element changed via PUT is returned in the
+           response.
+        """
+        self.db.user.properties['phone'].quiet = True
+
+        form = cgi.FieldStorage()
+        etag = calculate_etag(self.db.user.getnode(self.joeid),
+                              self.db.config['WEB_SECRET_KEY'])
+
+        form.list = [
+            cgi.MiniFieldStorage('phone', '+44 mi5'),
+            cgi.MiniFieldStorage('roles', 'User , Anonymous'),
+            cgi.MiniFieldStorage('@etag', etag)
+        ]
+        # have to be admin to set Roles
+        self.db.setCurrentUser('admin') # must be admin to change user
+
+        results = self.server.put_element('user', self.joeid, form)
+
+        print(results)
+
+        self.assertEqual(self.dummy_client.response_code, 200)
+        self.assertEqual(results['data']['attribute']['phone'], '+44 mi5')
+        self.assertEqual(results['data']['attribute']['roles'], 'User , Anonymous')
+
     def testPutAttribute(self):
         # put protected property
         # make sure we don't have permission issues
@@ -3742,8 +3934,8 @@ class TestCase():
             'user', self.joeid, 'creator', form
         )
         expected= {'error': {'status': 405, 'msg': 
-                             AttributeError('\'"creator", "actor", "creation" and '
-                                        '"activity" are reserved\'')}}
+                             AttributeError(Class.format_reserved_prop_error(
+                                 ('creator',)))}}
         print(results)
         self.assertEqual(results['error']['status'],
                          expected['error']['status'])
@@ -3789,7 +3981,7 @@ class TestCase():
         results = self.server.get_element('issue', issueid, self.empty_form)
         self.assertEqual(self.dummy_client.response_code, 200)
         self.assertEqual(results['data']['attributes']['title'], 'foo')
-        self.assertEqual(self.db.issue.get(issueid, "tx_Source"), 'web')
+        self.assertEqual(self.db.issue.get(issueid, "tx_Source"), 'rest')
 
     def testPostFile(self):
         """
@@ -4146,7 +4338,30 @@ class TestCase():
         ]
         results = self.server.patch_element('issue', issue_id, form)
         expected= {'error': {'status': 400,
-                             'msg': KeyError('"creator", "actor", "creation" and "activity" are reserved',)}}
+                             'msg': UsageError(Class.format_reserved_prop_error(
+                                 ('creator',)))}}
+        print(results)
+        self.assertEqual(results['error']['status'],
+                         expected['error']['status'])
+        self.assertEqual(type(results['error']['msg']),
+                         type(expected['error']['msg']))
+        self.assertEqual(str(results['error']['msg']),
+                         str(expected['error']['msg']))
+        self.assertEqual(self.dummy_client.response_code, 400)
+
+        # try to set a id prop. It should fail.
+        etag = calculate_etag(self.db.issue.getnode(issue_id),
+                              self.db.config['WEB_SECRET_KEY'])
+        form = cgi.FieldStorage()
+        form.list = [
+            cgi.MiniFieldStorage('@op', 'replace'),
+            cgi.MiniFieldStorage('id', '99'),
+            cgi.MiniFieldStorage('@etag', etag)
+        ]
+        results = self.server.patch_element('issue', issue_id, form)
+        expected= {'error': {'status': 400,
+                             'msg': UsageError(Class.format_reserved_prop_error(
+                                 ('id',)))}}
         print(results)
         self.assertEqual(results['error']['status'],
                          expected['error']['status'])
@@ -4235,7 +4450,8 @@ class TestCase():
         ]
         results = self.server.patch_element('issue', issue_id, form)
         expected= {'error': {'status': 400,
-                             'msg': KeyError('"creator", "actor", "creation" and "activity" are reserved',)}}
+                             'msg': UsageError(Class.format_reserved_prop_error(
+                                 ('creator',)))}}
         print(results)
         self.assertEqual(results['error']['status'],
                          expected['error']['status'])

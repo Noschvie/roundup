@@ -8,7 +8,7 @@ __docformat__ = "restructuredtext"
 # where not expected by the Python code.  Thus, a version check is
 # used here instead of try/except.
 import binascii
-import errno
+import configparser
 import getopt
 import logging
 import logging.config
@@ -18,54 +18,21 @@ import smtplib
 import sys
 import time
 import traceback
+from textwrap import dedent, fill, wrap
 
 import roundup.date
 from roundup.anypy import random_
 from roundup.anypy.strings import b2s
 from roundup.backends import list_backends
+from roundup.exceptions import RoundupException
 from roundup.i18n import _
 from roundup.logcontext import gen_trace_id, get_context_info
 
-if sys.version_info[0] > 2:
-    import configparser  # Python 3
-else:
-    import ConfigParser as configparser  # Python 2
-
-from roundup.exceptions import RoundupException
 
 # Exceptions
-
-
 class ConfigurationError(RoundupException):
-    pass
-
-
-class ParsingOptionError(ConfigurationError):
     def __str__(self):
         return self.args[0]
-
-
-class LoggingConfigError(ConfigurationError):
-    def __init__(self, message, **attrs):
-        super().__init__(message)
-        for key, value in attrs.items():
-            self.__setattr__(key, value)
-
-    def __str__(self):
-        return self.args[0]
-
-
-class NoConfigError(ConfigurationError):
-
-    """Raised when configuration loading fails
-
-    Constructor parameters: path to the directory that was used as HOME
-
-    """
-
-    def __str__(self):
-        return "No valid configuration files found in directory %s" \
-            % self.args[0]
 
 
 class InvalidOptionError(ConfigurationError, KeyError, AttributeError):
@@ -83,6 +50,29 @@ class InvalidOptionError(ConfigurationError, KeyError, AttributeError):
 
     def __str__(self):
         return "Unsupported configuration option: %s" % self.args[0]
+
+
+class LoggingConfigError(ConfigurationError):
+
+    """Raised when an error occurs trying to load a .ini or json logging config"""
+
+    def __init__(self, message, **attrs):
+        super().__init__(message)
+        for key, value in attrs.items():
+            self.__setattr__(key, value)
+
+
+class NoConfigError(ConfigurationError):
+
+    """Raised when configuration loading fails
+
+    Constructor parameters: path to the directory that was used as HOME
+
+    """
+
+    def __str__(self):
+        return "No valid configuration files found in directory %s" \
+            % self.args[0]
 
 
 class OptionValueError(ConfigurationError, ValueError):
@@ -113,6 +103,20 @@ class OptionUnsetError(ConfigurationError):
 
     def __str__(self):
         return "%s is not set and has no default" % self.args[0].name
+
+
+class ParsingOptionError(ConfigurationError):
+
+    """Raised for interpolation or other error during config file load"""
+
+    pass
+
+
+class UnknownOptionsError(ConfigurationError):
+
+    """Returned when an option name is not recognized during config check"""
+
+    pass
 
 
 class UnsetDefaultValue:
@@ -211,8 +215,7 @@ class Option:
             value = self._value
         if value is NODEFAULT:
             return str(value)
-        else:
-            return self._value2str(value)
+        return self._value2str(value)
 
     def get(self):
         """Return current option value"""
@@ -223,6 +226,10 @@ class Option:
     def set(self, value):
         """Update the value"""
         self._value = self.str2value(value)
+
+    def set_raw(self, value):
+        """Store the raw uninterploated value for the option"""
+        self._rawvalue = value
 
     def reset(self):
         """Reset the value to default"""
@@ -251,7 +258,7 @@ class Option:
             "value": self.value2str(self._value),
         }
 
-    def format(self):
+    def format(self, raw=False):
         """Return .ini file fragment for this option"""
         _desc_lines = []
         for _description in (self.description, self.class_description):
@@ -260,21 +267,28 @@ class Option:
         # comment out the setting line if there is no value
         _is_set = "" if self.isset() else "#"
 
+        value = self.value2str(self._value)
+        if raw and hasattr(self, "_rawvalue"):
+            value = self._rawvalue
+
         _rv = "# %(description)s\n# Default: %(default)s\n" \
             "%(is_set)s%(name)s = %(value)s\n" % {
                 "description": "\n# ".join(_desc_lines),
                 "default": self.value2str(self._default_value),
                 "name": self.setting,
-                "value": self.value2str(self._value),
+                "value": value,
                 "is_set": _is_set,
             }
         return _rv
 
-    def load_ini(self, config):
+    def load_ini(self, config, validate_keys=False):
         """Load value from ConfigParser object"""
         try:
             if config.has_option(self.section, self.setting):
                 self.set(config.get(self.section, self.setting))
+                self.set_raw(config.get(self.section, self.setting, raw=True))
+                if validate_keys:
+                    config.remove_option(self.section, self.setting)
         except (configparser.InterpolationSyntaxError,
                 configparser.InterpolationMissingOptionError) as e:
             raise ParsingOptionError(
@@ -284,6 +298,9 @@ class Option:
                       "section": e.section,
                       "option": e.option,
                       "message": str(e)})
+
+    def rformat(self):
+        return self.format(raw=True)
 
 
 class BooleanOption(Option):
@@ -295,20 +312,20 @@ class BooleanOption(Option):
     def _value2str(self, value):
         if value:
             return "yes"
-        else:
-            return "no"
+        return "no"
 
     def str2value(self, value):
-        if isinstance(value, type("")):
+        if isinstance(value, str):
             _val = value.lower()
             if _val in ("yes", "true", "on", "1"):
                 _val = 1
             elif _val in ("no", "false", "off", "0"):
                 _val = 0
             else:
-                raise OptionValueError(self, value, self.class_description)
+                raise OptionValueError(self, value, self.class_description,
+                                       "In file: '%s'" % self.config.filepath)
         else:
-            _val = value and 1 or 0
+            _val = (value and 1) or 0
         return _val
 
 
@@ -335,8 +352,7 @@ class RunDetectorOption(Option):
         _val = value.lower()
         if _val in ("yes", "no", "new"):
             return _val
-        else:
-            raise OptionValueError(self, value, self.class_description)
+        raise OptionValueError(self, value, self.class_description)
 
 
 class CsrfSettingOption(Option):
@@ -349,8 +365,7 @@ class CsrfSettingOption(Option):
         _val = value.lower()
         if _val in ("required", "yes", "logfailure", "no"):
             return _val
-        else:
-            raise OptionValueError(self, value, self.class_description)
+        raise OptionValueError(self, value, self.class_description)
 
 
 class SameSiteSettingOption(Option):
@@ -364,20 +379,19 @@ or should it not be added (none)"""
         _val = value.lower()
         if _val in ("strict", "lax", "none"):
             return _val.capitalize()
-        else:
-            raise OptionValueError(self, value, self.class_description)
+        raise OptionValueError(self, value, self.class_description)
 
 
 class DatabaseBackend(Option):
     """handle exact text of backend and make sure it's available"""
-    class_description = "Available backends: %s" % ", ".join(list_backends())
+    values = list_backends()
+    class_description = "Available backends: %s" % ", ".join(values)
 
     def str2value(self, value):
         _val = value.lower()
-        if _val in list_backends():
+        if _val in self.values:
             return _val
-        else:
-            raise OptionValueError(self, value, self.class_description)
+        raise OptionValueError(self, value, self.class_description)
 
 
 class HtmlToTextOption(Option):
@@ -396,8 +410,7 @@ class HtmlToTextOption(Option):
         _val = value.lower()
         if _val in ("beautifulsoup", "justhtml", "dehtml", "none"):
             return _val
-        else:
-            raise OptionValueError(self, value, self.class_description)
+        raise OptionValueError(self, value, self.class_description)
 
 
 class HtmlVersionOption(Option):
@@ -410,8 +423,8 @@ class HtmlVersionOption(Option):
         _val = value.lower()
         if _val in ("html4"):
             return _val
-        else:
-            raise OptionValueError(self, value, self.class_description)
+        raise OptionValueError(self, value, self.class_description)
+
 
 class EmailBodyOption(Option):
 
@@ -424,8 +437,7 @@ class EmailBodyOption(Option):
         _val = value.lower()
         if _val in ("yes", "no", "new"):
             return _val
-        else:
-            raise OptionValueError(self, value, self.class_description)
+        raise OptionValueError(self, value, self.class_description)
 
 
 class IsolationOption(Option):
@@ -509,21 +521,19 @@ class IndexerOption(Option):
                     lang = options["INDEXER_LANGUAGE"]._value
                     xapian.Stem(lang)
                 except xapian.InvalidArgumentError:
-                    import textwrap
                     lang_avail = b2s(xapian.Stem.get_available_languages())
-                    languages = textwrap.fill(_("Valid languages: ") +
-                                              lang_avail, 75,
-                                              subsequent_indent="   ")
+                    languages = fill(_("Valid languages: ") +
+                                     lang_avail, 75,
+                                     subsequent_indent="   ")
                     raise OptionValueError(options["INDEXER_LANGUAGE"],
                                            lang, languages)
 
         if self._value == "native-fts":
             lang = options["INDEXER_LANGUAGE"]._value
             if lang not in self.valid_langs:
-                import textwrap
-                languages = textwrap.fill(_("Expected languages: ") +
-                                          " ".join(self.valid_langs), 75,
-                                          subsequent_indent="   ")
+                languages = fill(_("Expected languages: ") +
+                                 " ".join(self.valid_langs), 75,
+                                 subsequent_indent="   ")
                 raise OptionValueError(options["INDEXER_LANGUAGE"],
                                        lang, languages)
 
@@ -574,8 +584,7 @@ class SpaceSeparatedListOption(Option):
         pathlist = list(_val.split())
         if pathlist:
             return pathlist
-        else:
-            return None
+        return None
 
 
 class LoggingFormatOption(Option):
@@ -665,8 +674,7 @@ class MultiFilePathOption(Option):
                 pathlist.append(os.path.normpath(elem))
         if pathlist:
             return pathlist
-        else:
-            return None
+        return None
 
 
 class FloatNumberOption(Option):
@@ -753,8 +761,7 @@ class MandatoryOption(Option):
     def str2value(self, value):
         if not value:
             raise OptionValueError(self, value, "Value must not be empty.")
-        else:
-            return value
+        return value
 
 
 class SecretOption(Option):
@@ -786,16 +793,11 @@ class SecretOption(Option):
             try:
                 with open(filepath) as f:
                     _val = f.readline().rstrip()
-            # except FileNotFoundError: py2/py3
-            # compatible version
-            except EnvironmentError as e:
-                if e.errno != errno.ENOENT:
-                    raise
-                else:
-                    raise OptionValueError(
-                        self, _val,
-                        "Unable to read value for %s. Error opening "
-                        "%s: %s." % (self.name, e.filename, e.args[1]))
+            except FileNotFoundError as e:
+                raise OptionValueError(
+                    self, _val,
+                    "Unable to read value for %s. Error opening "
+                    "%s: %s." % (self.name, e.filename, e.args[1]))
         return self.str2value(_val)
 
     def validate(self, options):
@@ -832,8 +834,7 @@ class WebUrlOption(Option):
 
         if error_msg:
             raise OptionValueError(self, value, error_msg)
-        else:
-            return value
+        return value
 
 
 class NullableOption(Option):
@@ -860,14 +861,12 @@ class NullableOption(Option):
     def str2value(self, value):
         if value in self.null_strings:
             return None
-        else:
-            return value
+        return value
 
     def _value2str(self, value):
         if value is None:
             return self.null_strings[0]
-        else:
-            return value
+        return value
 
 
 class NullableFilePathOption(NullableOption, FilePathOption):
@@ -900,8 +899,9 @@ class ListSecretOption(SecretOption):
 
     def validate(self, options):  # noqa: ARG002  --  options unused
         if self.name == "WEB_JWT_SECRET":
+            min_jwt_length = 32
             secrets = self.get()
-            invalid_secrets = [x for x in secrets[1:] if len(x) < 32]
+            invalid_secrets = [x for x in secrets[1:] if len(x) < min_jwt_length]
             if invalid_secrets:
                 raise OptionValueError(
                     self, ", ".join(secrets),
@@ -1047,9 +1047,9 @@ class RegExpOption(Option):
         return value.pattern
 
     def str2value(self, value):
-        if not isinstance(value, type(u'')):
+        if not isinstance(value, str):
             value = str(value)
-        if not isinstance(value, type(u'')):
+        if not isinstance(value, str):
             # if it is 7-bit ascii, use it as string,
             # otherwise convert to unicode.
             try:
@@ -1062,15 +1062,27 @@ class RegExpOption(Option):
 class LogLevelOption(Option):
     """A log level, one of none, debug, info, warning, error, critical"""
 
-    values = "none debug info warning error critical".split()
+    values = ("none", "debug", "info", "warning", "error", "critical")
     class_description = "Allowed values: %s" % (', '.join(values))
 
     def str2value(self, value):
         _val = value.lower()
         if _val in self.values:
             return _val
-        else:
-            raise OptionValueError(self, value, self.class_description)
+        raise OptionValueError(self, value, self.class_description)
+
+
+class LogDefaultLevelOption(Option):
+    """A log level, one of DEBUG, INFO, WARNING, ERROR, CRITICAL"""
+
+    values = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+    class_description = "Allowed values: %s" % (', '.join(values))
+
+    def str2value(self, value):
+        _val = value.upper()
+        if _val in self.values:
+            return _val
+        raise OptionValueError(self, value, self.class_description)
 
 
 try:
@@ -1375,6 +1387,31 @@ you want to enable translation based on browsers lang
          "Defines the interval in seconds over which api login failures\n"
          "are recorded. It allows api_failed_login_limit login failures\n"
          "in this time interval. Tune this as needed.\n"),
+        (BooleanOption, 'use_tokenless_csrf_protection', 'no',
+         "Use a more modern CSRF protection method. If enabled, the\n"
+         "other CSRF settings below are disabled and a CSRF token is\n"
+         "not needed when creating your forms.\n"),
+        (OriginHeadersListOption, 'allowed_api_origins', "",
+            """A comma separated list of additonal valid Origin header
+values used when enforcing the origin header. If token style CSRF
+protection is enabled, it is used only for the api URLs (/rest and
+/xmlrpc). It is not used for the standard html URL's. If tokenless
+style csrf protection is enabled, it is used for URLs.
+
+These strings must precisely match the value of the Origin header. For
+example, 'https://bar.edu' and 'https://Bar.edu' are two different
+Origin values. Note origin values consist of scheme://host without any
+path component. Thus 'https://bar.edu/' is not valid.  The value '*'
+can be used to match any origin when token style CSRF is enabled. It
+must be placed first in the list if used. Note that the '*' value
+allows any web page on the internet to make anonymous requests against
+your Roundup tracker.
+
+You must configure this if you have a web application on a different
+origin that accesses your Roundup instance.
+
+(The origin from the tracker.web setting in config.ini is
+always valid and does not need to be specified.)"""),
         (CsrfSettingOption, 'csrf_enforce_token', "yes",
             """How do we deal with @csrf fields in posted forms.
 Set this to 'required' to block the post and notify
@@ -1425,25 +1462,6 @@ Set this to 'logfailure' to log a notice to the roundup
     log if the header is invalid or missing, but accept
     the post.
 Set this to 'no' to ignore the header and accept the post."""),
-        (OriginHeadersListOption, 'allowed_api_origins', "",
-            """A comma separated list of additonal valid Origin header
-values used when enforcing the header origin. They are used
-only for the api URL's (/rest and /xmlrpc). They are not
-used for the usual html URL's. These strings must match the
-value of the Origin header exactly. So 'https://bar.edu' and
-'https://Bar.edu' are two different Origin values. Note that
-the origin value is scheme://host. There is no path
-component. So 'https://bar.edu/' would never be valid.
-The value '*' can be used to match any origin. It must be
-first in the list if used. Note that this value allows
-any web page on the internet to make anonymous requests
-against your Roundup tracker.
-
-You need to set these if you have a web application on a
-different origin accessing your Roundup instance.
-
-(The origin from the tracker.web setting in config.ini is
-always valid and does not need to be specified.)"""),
         (CsrfSettingOption, 'csrf_enforce_header_x-forwarded-host', "yes",
             """Verify that the X-Forwarded-Host http header matches
 the host part of the tracker.web setting in config.ini.
@@ -1537,7 +1555,7 @@ always passes, so setting it less than 1 is not recommended."""),
         (DatabaseBackend, 'backend', NODEFAULT,
             "Database backend."),
         (BooleanOption, "debug_filter", "no",
-	    "Filter debugging: Permissions can define additional filter\n"
+            "Filter debugging: Permissions can define additional filter\n"
             "functions that are used when checking permissions on results\n"
             "returned by the database. This is done to improve\n"
             "performance since the filtering is done in the database\n"
@@ -1659,10 +1677,9 @@ always passes, so setting it less than 1 is not recommended."""),
             "Log file name for minimal logging facility built into Roundup.\n"
             "If no file name specified, log messages are written on stderr.\n"
             "If above 'config' option is set, this option has no effect."),
-        (Option, "level", "ERROR",
+        (LogDefaultLevelOption, "level", "ERROR",
             "Minimal severity level of messages written to log file.\n"
-            "If above 'config' option is set, this option has no effect.\n"
-            "Allowed values: DEBUG, INFO, WARNING, ERROR"),
+            "If above 'config' option is set, this option has no effect."),
         (LoggingFormatOption, "format",
             "%(asctime)s %(trace_id)s %(levelname)s %(message)s",
             "Format of the logging messages with all '%' signs\n"
@@ -1930,11 +1947,20 @@ class Config:
     # actual name of the config file.  set on load.
     filepath = os.path.join(HOME, INI_FILE)
 
+    # a dict of key/values of the DEFAULT section of the ini file.
+    ini_DEFAULT = None
+
     # List of option names that need additional validation after
     # all options are loaded.
     option_validators = None
 
-    def __init__(self, config_path=None, layout=None, settings=None):
+    # If True, check to make sure that all settings were parsed in the
+    # main config.ini file. If any were left over report an error.
+    # Used by roundup-admin checkconfig command.
+    validate_keys = False
+
+    def __init__(self, config_path=None, layout=None, settings=None,
+                 validate_keys=False):
         """Initialize confing instance
 
         Parameters:
@@ -1959,6 +1985,7 @@ class Config:
         self.section_options = {}
         self.options = {}
         self.option_validators = []
+        self.validate_keys = validate_keys
         # add options from the layout structure
         if layout:
             for section in layout:
@@ -2204,14 +2231,46 @@ class Config:
         self._adjust_options(config)
         # set the options, starting from HOME
         self.reset()
+
+        # Remove elements of config.defaults() that were set by the
+        # default parameter to this method or the home value. We are
+        # left with only the keys/values defined in the DEFAULT
+        # section of the ini file.
+        self.ini_DEFAULT = {k: v for k, v in config.defaults().items()
+                            if k not in ["home"] +
+                            [k.lower() for k in config_defaults]}
+
         for option in self.items():
-            option.load_ini(config)
+            option.load_ini(config, validate_keys=self.validate_keys)
+
+        # As CoreConfig lods the SETTINGS from config.ini, the config
+        # file version of the setting is removed.  Report any options
+        # left in the parsed config file. They are possible typos.
+        # config_defaults and self.ini_DEFAULTS are added to every
+        # section, ignore them.
+        #
+        # A UserConfig consumes all config file settings, so
+        # unknown_config_options will always be empty. No way to
+        # find typos.
+        if self.validate_keys:
+            unknown_config_options = []
+            default_options = [x.lower() for x in
+                               {**config_defaults, **self.ini_DEFAULT}]
+            for sec in config.sections():
+                unknown_config_options.extend([
+                    f"{sec}:{opt}" for opt in config.options(sec)
+                    if opt.lower() not in default_options])
+            if unknown_config_options:
+                raise UnknownOptionsError(
+                    "Unknown options (section:option) found in "
+                    "%(filepath)s: " % self.__dict__ + \
+                    ", ".join(unknown_config_options))
 
     def load(self, home_dir):
         """Load configuration settings from home_dir"""
         self.load_ini(home_dir)
 
-    def save(self, ini_file=None):
+    def save(self, ini_file=None, raw=False):
         """Write current configuration to .ini file
 
         'ini_file' argument, if passed, must be valid full path
@@ -2230,21 +2289,45 @@ class Config:
         with open(_tmp_file, "wt") as _fp:
             _fp.write("# %s configuration file\n" % self._get_name())
             _fp.write("# Autogenerated at %s\n" % time.asctime())
+
             need_set = self._get_unset_options()
             if need_set:
                 _fp.write("\n# WARNING! Following options need adjustments:\n")
                 for section, options in need_set.items():
                     _fp.write("#  [%s]: %s\n" % (section, ", ".join(options)))
+
+            # write DEFAULT section
+            blurb = "\n".join(
+                wrap(
+                    dedent("""\
+                    Values set here can be substituted using '%(name)s' markers
+                    elsewhere in the file.
+                    """),
+                    initial_indent="# ",
+                    subsequent_indent="# "
+                )
+            )
+
+            _fp.write("\n[%s]\n\n%s" % (configparser.DEFAULTSECT, blurb))
+
+            if self.ini_DEFAULT:
+                for k, v in self.ini_DEFAULT.items():
+                    _fp.write("\n%s = %s\n" % (k, v))
+                _fp.write("\n")
+
             for section in self.sections:
                 comment = self.section_descriptions.get(section, None)
                 if comment:
                     _fp.write("\n# ".join([""] + comment.split("\n")) + "\n")
                 else:
-                    # no section comment - just leave a blank line between sections
+                    # no section comment - leave a blank line between sections
                     _fp.write("\n")
                 _fp.write("[%s]\n" % section)
                 for option in self._get_section_options(section):
-                    _fp.write("\n" + self.options[(section, option)].format())
+                    if not raw:
+                        _fp.write("\n" + self.options[(section, option)].format())
+                    else:
+                        _fp.write("\n" + self.options[(section, option)].rformat())
 
         if os.access(ini_file, os.F_OK):
             if os.access(_bak_file, os.F_OK):
@@ -2260,8 +2343,7 @@ class Config:
     def __getitem__(self, name):
         if name == "HOME":
             return self.HOME
-        else:
-            return self._get_option(name).get()
+        return self._get_option(name).get()
 
     def __setitem__(self, name, value):
         if name == "HOME":
@@ -2328,7 +2410,7 @@ class UserConfig(Config):
     def _adjust_options(self, config):
         # config defaults appear in all sections.
         # we'll need to filter them out.
-        defaults = list(config.defaults().keys())
+        defaults = config.defaults().keys()
         # see what options are already defined and add missing ones
         preset = [(option.section, option.setting) for option in self.items()]
         for section in config.sections():
@@ -2355,10 +2437,11 @@ class CoreConfig(Config):
     ext = None
     detectors = None
 
-    def __init__(self, home_dir=None, settings=None):
+    def __init__(self, home_dir=None, settings=None, validate_keys=False):
         if settings is None:
             settings = {}
-        Config.__init__(self, home_dir, layout=SETTINGS, settings=settings)
+        Config.__init__(self, home_dir, layout=SETTINGS,
+                        settings=settings, validate_keys=validate_keys)
         # load the config if home_dir given
         if home_dir is None:
             self.init_logging()
@@ -2647,6 +2730,10 @@ class CoreConfig(Config):
                             "LOGGING_DISABLE_LOGGERS"])
                 except (ValueError, RuntimeError, configparser.ParsingError,
                         KeyError, NameError, ModuleNotFoundError) as e:
+
+                    # close logging before exit.
+                    logging.shutdown()
+
                     # configparser.DuplicateOptionError includes
                     # filename, line number and a useful error.
                     # so we don't have to augment it.
@@ -2675,6 +2762,10 @@ class CoreConfig(Config):
                 try:
                     logging.config.dictConfig(config_dict)
                 except ValueError as e:
+
+                    # close logging before exit.
+                    logging.shutdown()
+
                     # docs say these exceptions:
                     #    ValueError, TypeError, AttributeError, ImportError
                     # could be raised, but
@@ -2778,8 +2869,7 @@ class CoreConfig(Config):
     def __getitem__(self, name):
         if name == "TRACKER_HOME":
             return self.HOME
-        else:
-            return Config.__getitem__(self, name)
+        return Config.__getitem__(self, name)
 
     def __setitem__(self, name, value):
         if name == "TRACKER_HOME":

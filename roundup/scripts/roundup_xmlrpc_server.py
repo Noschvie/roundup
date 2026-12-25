@@ -7,8 +7,6 @@
 
 
 # --- patch sys.path to make sure 'import roundup' finds correct version
-from __future__ import print_function
-
 import base64
 import getopt
 import os.path as osp
@@ -89,7 +87,7 @@ class RequestHandler(SimpleXMLRPCRequestHandler):
         return db
 
     @gen_trace_id()
-    @store_trace_url("xmlrpc-server")
+    @store_trace_url("xmlrpc-server", extract="args[0].path")
     def do_POST(self):
         """Extract username and password from authorization header."""
 

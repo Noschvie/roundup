@@ -5,8 +5,6 @@ This module is free software, you may redistribute it
 and/or modify under the same terms as Python.
 """
 
-from __future__ import print_function
-
 import hmac
 import json
 import logging
@@ -23,14 +21,11 @@ try:
 except ImportError:
     JSONDecodeError = ValueError
 
-try:
-    from urllib.parse import urlparse
-except ImportError:
-    from urlparse import urlparse
 
-from roundup import actions, date, hyperdb
+from roundup import actions, date, hyperdb, password
 from roundup.anypy.strings import b2s, bs2b, is_us, u2s
-from roundup.cgi.exceptions import NotFound, PreconditionFailed, Unauthorised
+from roundup.anypy.urllib_ import urlsplit
+from roundup.cgi.exceptions import NotFound, PreconditionFailed, Reauth, Unauthorised
 from roundup.exceptions import Reject, UsageError
 from roundup.i18n import _
 from roundup.rate_limit import Gcra, RateLimit
@@ -61,7 +56,6 @@ try:
     basestring  # noqa: B018
 except NameError:
     basestring = str
-    unicode = str
 
 
 def _data_decorator(func):
@@ -76,7 +70,7 @@ def _data_decorator(func):
         except IndexError as msg:
             code = 404
             data = msg
-        except Unauthorised as msg:
+        except (Unauthorised, Reauth) as msg:
             code = 403
             data = msg
         except (UsageError, KeyError) as msg:
@@ -426,10 +420,15 @@ class Routing(object):
                 func = func_obj['func']
 
                 # zip the varlist into a dictionary, and pass it to the caller
-                # FIXME: 3.10 is min version- add strict=True to zip
-                # also wrap with try/except ValueError if different number of
-                # items (which should never happen).
-                args = dict(zip(list_vars, match_obj.groups()))
+                try:
+                    args = dict(zip(list_vars, match_obj.groups(), strict=True))
+                except ValueError:
+                    # Match was unable to make sense out of the path
+                    # This should never happen as a 404 should be reported
+                    # before we get here.
+                    raise Reject(
+                        _("Internal error: Unable to understand URL: %s") % path)
+                
                 args['input_payload'] = input_payload
                 return func(instance, **args)
         raise NotFound('Nothing matches the given URI')
@@ -441,6 +440,7 @@ class RestfulInstance(object):
     __default_patch_op = "replace"  # default operator for PATCH method
     __accepted_content_type = {
         "application/json": "json",
+        "application/*": "json"     # json is preferred over application/xml
     }
     __default_accept_type = "json"
 
@@ -448,6 +448,11 @@ class RestfulInstance(object):
     __supported_api_versions = [1]
 
     api_version = None
+
+    # to allow override from interfaces.py.
+    # Used for msg class. Could
+    # be useful to set to text/markdown.
+    default_text_file_mimetype = "text/plain"
 
     # allow 10M row response - can change using interfaces.py
     # limit is 1 less than this size.
@@ -475,7 +480,7 @@ class RestfulInstance(object):
         if dicttoxml:  # add xml if supported
             self.__accepted_content_type["application/xml"] = "xml"
 
-    def props_from_args(self, cl, args, itemid=None, skip_protected=True):
+    def props_from_args(self, cl, args, itemid=None, *, skip_protected=False):
         """Construct a list of properties from the given arguments,
         and return them after validation.
 
@@ -494,14 +499,14 @@ class RestfulInstance(object):
 
         """
         unprotected_class_props = cl.properties.keys()
-        protected_class_props = [p for p in
-                                 list(cl.getprops(protected=True))
-                                 if p not in unprotected_class_props]
+        protected_class_props = hyperdb.Class.hyperdb_reserved_props
         props = {}
         # props = dict.fromkeys(class_props, None)
 
         if not args:
             raise UsageError("No properties found.")
+
+        node = None
 
         for arg in args:
             key = arg.name
@@ -513,8 +518,8 @@ class RestfulInstance(object):
                 # Skip protected props as a convenience.
                 # Allows user to get object with all props,
                 # change one prop, submit entire object
-                # without having to remove any protected props
-                # FIXME: Enhancement: raise error if value of prop
+                # without having to remove protected props.
+                # We raise error if value of prop
                 # doesn't match db entry. In this case assume user
                 # is really trying to set value. Another possibility is
                 # they have an old copy of the data and it has been
@@ -524,11 +529,32 @@ class RestfulInstance(object):
                 # I am not positive.
                 if skip_protected:
                     continue
+
+                if not node:
+                    node = cl.getnode(itemid)
+
+                prop_klass = node.cl.getprops()[key]
+                # note use all keyword args for everything but `value`
+                # as the from_raw(...) positional params are different
+                # and all from_raw() match from_raw(...,**kw).
+                prop_cooked_val = prop_klass.from_raw(
+                        value, db=cl.db, propname=cl.labelprop())
+
+                if node[key] != prop_cooked_val:
+                    # user trying to set prop, reject it.
+                    raise UsageError(
+                        hyperdb.Class.format_reserved_prop_error((key,)))
+
+                # prop is the same so remove it.
+                continue
             elif key not in unprotected_class_props:
                 # report bad props as this is an error.
                 raise UsageError("Property %s not found in class %s" % (key,
                                         cl.classname))
-            props[key] = self.prop_from_arg(cl, key, value, itemid)
+            try:
+                props[key] = self.prop_from_arg(cl, key, value, itemid)
+            except password.PasswordPlaceholderValue as e:
+                continue
 
         return props
 
@@ -546,8 +572,11 @@ class RestfulInstance(object):
             value: value of validated properties
 
         """
-        prop = None
-        if isinstance(key, unicode):
+        # if value is an empty list, return an empty list not None
+        # otherwise a value with an empty list is turned into None.
+        prop = value if isinstance(value, list) else None
+        # note 'str' was 'unicode'. Is this check needed?        
+        if isinstance(key, str): 
             try:
                 key.encode('ascii')  # Check to see if it can be encoded
             except UnicodeEncodeError:
@@ -734,7 +763,7 @@ class RestfulInstance(object):
                     linkcls = self.db.getclass(prop.classname)
                     cp = '%s/%s/' % (self.data_path, prop.classname)
                     if verbose and v:
-                        if isinstance(v, type([])):
+                        if isinstance(v, list):
                             r = []
                             for working_id in v:
                                 d = {"id": working_id,
@@ -764,11 +793,11 @@ class RestfulInstance(object):
                         result[pn] = v
                 elif isinstance(prop, hyperdb.Password):
                     if v is not None:  # locked users like anonymous have None
-                        result[pn] = "[password hidden scheme %s]" % v.scheme
+                        result[pn] = v.placeholder()
                     else:
                         # Don't divulge it's a locked account. Choose most
                         # secure as default.
-                        result[pn] = "[password hidden scheme PBKDF2]"
+                        result[pn] = password.Password.none_placeholder
                 else:
                     result[pn] = v
         except KeyError as msg:
@@ -821,14 +850,22 @@ class RestfulInstance(object):
             value = form_field.value
             if key.startswith("@page_"):  # serve the paging purpose
                 key = key[6:]
+                if key not in ("size", "index"):
+                    raise UsageError(_("Invalid query parameter %s.") %
+                                       form_field.name)
                 try:
-                    value = int(value)
+                    # don't accept "0 ", "-0" for example
+                    if not value.isdecimal():
+                        raise ValueError(_("value is not numeric: %s") % value)
+                    page[key] = int(value)
                 except ValueError as e:
                     raise UsageError("When using @page_%s: %s" %
                                      (key, e.args[0]))
-                page[key] = value
             elif key == "@verbose":
                 try:
+                    # don't accept "0 ", "-0" for example
+                    if not value.isdecimal():
+                        raise ValueError(_("value is not numeric: %s") % value)
                     verbose = int(value)
                 except ValueError as e:
                     raise UsageError("When using @verbose: %s" %
@@ -1148,6 +1185,9 @@ class RestfulInstance(object):
                 protected = value.lower() == "true"
             elif key == "@verbose":
                 try:
+                    # don't accept "0 ", "-0" for example
+                    if not value.isdecimal():
+                        raise ValueError(_("value is not numeric: %s") % value)
                     verbose = int(value)
                 except ValueError as e:
                     raise UsageError("When using @verbose: %s" %
@@ -1412,9 +1452,11 @@ class RestfulInstance(object):
         class_obj = self.db.getclass(class_name)
 
         props = self.props_from_args(class_obj, input_payload.value, item_id)
+
+        db_uid = self.db.getuid()
         for p in props:
             if not self.db.security.hasPermission(
-                'Edit', self.db.getuid(), class_name, p, item_id
+                'Edit', db_uid, class_name, p, item_id
             ):
                 raise Unauthorised(
                     'Permission to edit %s of %s%s denied' %
@@ -1431,12 +1473,19 @@ class RestfulInstance(object):
             # and changing invalid keys
             raise UsageError(message)
 
+        etag = calculate_etag(class_obj.getnode(item_id),
+                              self.db.config.WEB_SECRET_KEY,
+                              class_name, item_id, repr_format="json")
+
         result = {
             'id': item_id,
             'type': class_name,
             'link': '%s/%s/%s' % (self.data_path, class_name, item_id),
-            'attribute': result
+            'attribute': result,
+            '@etag': etag
         }
+
+        self.client.setHeader("ETag", etag)
         return 200, result
 
     @Routing.route("/data/<:class_name>/<:item_id>/<:attr_name>", 'PUT')
@@ -1486,13 +1535,19 @@ class RestfulInstance(object):
             # and changing invalid keys
             raise AttributeError(message)
 
+        etag = calculate_etag(class_obj.getnode(item_id),
+                              self.db.config.WEB_SECRET_KEY,
+                              class_name, item_id, repr_format="json")
+
         result = {
             'id': item_id,
             'type': class_name,
             'link': '%s/%s/%s' % (self.data_path, class_name, item_id),
-            'attribute': result
+            'attribute': result,
+            '@etag': etag
         }
 
+        self.client.setHeader("ETag", etag)
         return 200, result
 
     @Routing.route("/data/<:class_name>", 'DELETE')
@@ -1704,8 +1759,8 @@ class RestfulInstance(object):
             }
         else:
             # else patch operation is processing data
-            props = self.props_from_args(class_obj, input_payload.value, item_id,
-                                         skip_protected=False)
+            props = self.props_from_args(class_obj, input_payload.value,
+                                         item_id)
 
             required_props = class_obj.get_required_props()
             for prop in props:
@@ -2227,6 +2282,78 @@ class RestfulInstance(object):
             # human may read it
         ), None)
 
+    def create_valid_content_types(self, mime_type):
+        """Return a list of mime types matching the submitted mime_type.
+
+           For a MIME type of type/subtype return a list that matches:
+
+              type/subtype
+              type/*
+              application/octet-stream
+              */*
+
+           If mime_type for the file is empty return:
+
+               ["text/plain", "text/*", "application/octet-stream", */*]
+
+           Issue messages (msg) often are missing a mime type. So we
+           treat them text/plain. text/plain is the value of
+           RestfulInterface.default_text_file_mimetype. This can be
+           changed.
+
+           The first mime type in the list is usually used as the
+           Content-Type in the http response.
+
+        """
+        valid_binary_content_types = []
+
+        if mime_type:
+            # strip off MIME parameters. We may do param matching
+            # in the future but not now.
+            mime_type, *_more = mime_type.split(';')
+            # remove spaces in case they snuck in.
+            mime_type = mime_type.strip()
+            # Put the mime_type first. If the user is requesting a
+            # specific type/subtype we will match on first item.
+            # Also first item is returned as Content-type/accept_type.
+            valid_binary_content_types.append(mime_type)
+
+            # For mime type main_type/subtype add main_type/*
+            try:
+                (main_type, _subtype) = mime_type.split('/', 2)
+            except ValueError:
+                # malformed mime type, 0, 2+ '/' chars
+                # don't add anything
+                pass
+            else:
+                valid_binary_content_types.append(main_type + "/*")
+
+        if not mime_type:
+            # allow text/* as msg items can have empty type field
+            # also match text/* for text/plain, text/x-rst,
+            # text/markdown, text/html etc.
+            #
+            # Ideally we would know the subtype.
+            #
+            # text/plain works for most messages, but
+            # text/markdown could be valid for a modified tracker.
+            #
+            # Value can be overridden by interfaces.py, but consider
+            # adding config setting for the default file mime type.
+            valid_binary_content_types.append(self.default_text_file_mimetype)
+            valid_binary_content_types.append("text/*")
+
+        # Octet-stream should be allowed for any content.
+        # If mime_type unparsable, the file will get the
+        # Content-Type of application/octet-stream as this will
+        # be the first element of the returned list.
+        valid_binary_content_types.append("application/octet-stream")
+
+        # */* should be allowed for any content.
+        valid_binary_content_types.append("*/*")
+
+        return valid_binary_content_types
+
     def determine_output_format(self, uri):
         """Returns tuple of:
 
@@ -2265,7 +2392,7 @@ class RestfulInstance(object):
         #              only json or xml valid at this time.
         #            header (Accept: application/json, application/xml)
         #            default (application/json)
-        ext_type = os.path.splitext(urlparse(uri).path)[1][1:]
+        ext_type = os.path.splitext(urlsplit(uri).path)[1][1:]
 
         # Check to see if the extension matches a value in
         # self.__accepted_content_type. In the future other output
@@ -2287,10 +2414,10 @@ class RestfulInstance(object):
                         _("Content type '%(requested)s' requested in URL is "
                           "not available.\nAcceptable types: "
                           "%(acceptable)s\n") %
-                        { "requested": ext_type,
-                          "acceptable": ", ".join(sorted(
-                              set(self.__accepted_content_type.values())))}))
-            
+                        {"requested": ext_type,
+                         "acceptable": ", ".join(sorted(
+                             set(self.__accepted_content_type.values())))}))
+
             # strip extension so uri makes sense.
             # E.G. .../issue.json -> .../issue
             uri = uri[:-(len(ext_type) + 1)]
@@ -2317,12 +2444,12 @@ class RestfulInstance(object):
             return (self.__default_accept_type, uri, None)
 
         accept_type = ""
-        valid_binary_content_types = []
+        valid_binary_content_types = None
         if uri.endswith("/binary_content"):
             request_path = uri
             request_class, request_id = request_path.split('/')[-3:-1]
             try:
-                designator_type = self.db.getclass(
+                declared_type = self.db.getclass(
                     request_class).get(request_id, "type")
             except (KeyError, IndexError):
                 # class (KeyError) or
@@ -2331,28 +2458,14 @@ class RestfulInstance(object):
                 # The 400/404 error will be thrown by other code.
                 return (None, uri, None)
 
-            if designator_type:
-                # put this first as we usually require exact mime
-                # type match and this will be matched most often.
-                # Also for text/* Accept header it will be returned.
-                valid_binary_content_types.append(designator_type)
-
-            if not designator_type or designator_type.startswith('text/'):
-                # allow text/* as msg items can have empty type field
-                # also match text/* for text/plain, text/x-rst,
-                # text/markdown, text/html etc.
-                valid_binary_content_types.append("text/*")
-
-            # Octet-stream should be allowed for any content.
-            # client.py sets 'X-Content-Type-Options: nosniff'
-            # for file downloads (sendfile) via the html interface,
-            # so we should be able to set it in this code as well.
-            valid_binary_content_types.append("application/octet-stream")
+            valid_binary_content_types = self.create_valid_content_types(
+                declared_type)
 
         for part in accept_header:
             if accept_type:
                 # we accepted the best match, stop searching for
-                # lower quality matches.
+                # lower quality matches. A break happens in every clause
+                # that sets accept_type. This is just a safety.
                 break
 
             # check for structured rest return types (json xml)
@@ -2384,25 +2497,26 @@ class RestfulInstance(object):
                                part[1]['version'])
                     return (None, uri,
                            self.error_obj(406, msg))
+                break
 
-            if part[0] == "*/*":
-                if valid_binary_content_types:
-                    self.client.setHeader("X-Content-Type-Options", "nosniff")
-                    accept_type = valid_binary_content_types[0]
-                else:
+            # client.py sets 'X-Content-Type-Options: nosniff'
+            # for file downloads (sendfile) via the html interface,
+            # so we should be able to set it in this code as well.
+            if not valid_binary_content_types:
+                if part[0] == "*/*":
                     accept_type = "json"
+                    break
 
             # check type of binary_content
-            if part[0] in valid_binary_content_types:
+            elif part[0] in valid_binary_content_types:
                 self.client.setHeader("X-Content-Type-Options", "nosniff")
-                accept_type = part[0]
-            # handle text wildcard
-            if ((part[0] in 'text/*') and
-                "text/*" in valid_binary_content_types):
-                self.client.setHeader("X-Content-Type-Options", "nosniff")
-                # use best choice of mime type, try not to use
-                # text/* if there is a real text mime type/subtype.
-                accept_type = valid_binary_content_types[0]
+                self.client.setHeader("Content-Security-Policy",
+                                      "script-src 'none'")
+                # try to return most exact MIME type if request
+                # includes wildcard.
+                accept_type = part[0] if part[0].find('*') == -1 \
+                    else valid_binary_content_types[0]
+                break
 
         # accept_type will be empty only if there is an Accept header
         # with invalid values.
@@ -2410,27 +2524,21 @@ class RestfulInstance(object):
             return (accept_type, uri, None)
 
         if valid_binary_content_types:
-            return (None, uri,
-                    self.error_obj(
-                        406,
-                        _("Requested content type(s) '%(requested)s' not "
-                          "available.\nAcceptable mime types are: */*, "
-                          "%(acceptable)s") %
-                        {"requested":
-                         self.client.request.headers.get('Accept'),
-                         "acceptable": ", ".join(sorted(
-                             valid_binary_content_types))}))
+            report_acceptable_types = valid_binary_content_types
+        else:
+            report_acceptable_types = list(self.__accepted_content_type.keys())
+            report_acceptable_types.append("*/*")
 
         return (None, uri,
                 self.error_obj(
                     406,
                     _("Requested content type(s) '%(requested)s' not "
-                      "available.\nAcceptable mime types are: */*, "
+                      "available.\nAcceptable mime types are: "
                       "%(acceptable)s") %
                     {"requested":
                      self.client.request.headers.get('Accept'),
                      "acceptable": ", ".join(sorted(
-                         self.__accepted_content_type.keys()))}))
+                         report_acceptable_types))}))
 
     def dispatch(self, method, uri, input_payload):
         """format and process the request"""
@@ -2673,8 +2781,8 @@ class RestfulInstance(object):
                 import collections
                 import numbers
                 for key, val in output['error'].items():
-                    if isinstance(val, numbers.Number) or type(val) in \
-                       (str, unicode):  # noqa: SIM114
+                    if (isinstance(val, numbers.Number) or
+                       isinstance(val, str)):  # noqa: SIM114
                         pass
                     elif hasattr(val, 'isoformat'):  # datetime # noqa: SIM114
                         pass
@@ -2761,11 +2869,14 @@ class SimulateFieldStorageFromJson():
             self.value = None
             return
 
+        fsvalue = self.FsValue
         try:
             self.json_dict = json.loads(json_string,
                                     parse_constant=raise_error_on_constant)
-            self.value = [self.FsValue(index, self.json_dict[index])
-                          for index in self.json_dict]
+            json_dict = self.json_dict
+            self.value = [fsvalue(index, json_dict[index])
+                          for index in json_dict if
+                          json_dict[index] is not None]
         except (JSONDecodeError, ValueError) as e:
             raise ValueError(e.args[0] + ". JSON is: " + json_string)
 
@@ -2779,7 +2890,7 @@ class SimulateFieldStorageFromJson():
             if is_us(val):
                 # handle most common type first
                 self.value = u2s(val)
-            elif isinstance(val, type([])):
+            elif isinstance(val, list):
                 # then lists of strings
                 self.value = [u2s(v) for v in val]
             elif val is None:

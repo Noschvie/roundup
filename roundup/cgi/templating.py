@@ -27,7 +27,6 @@ import re
 import textwrap
 
 from roundup import date, hyperdb, support
-from roundup.anypy import scandir_
 from roundup.anypy import urllib_
 from roundup.anypy.cgi_ import cgi
 from roundup.anypy.html import html_escape
@@ -40,6 +39,7 @@ from .KeywordsExpr import render_keywords_expression_editor
 
 try:
     from docutils.core import publish_parts as ReStructuredText
+    from docutils.writers.html4css1 import Writer as html_writer
 except ImportError:
     ReStructuredText = None
 try:
@@ -240,11 +240,19 @@ markdown = _import_markdown2() or _import_markdown() or _import_mistune()
 def anti_csrf_nonce(client, lifetime=None):
     ''' Create a nonce for defending against CSRF attack.
 
-        Then it stores the nonce, the session id for the user
-        and the user id in the one time key database for use
-        by the csrf validator that runs in the client::inner_main
+        If tokenless/nonceless CSRF is activated, return 0 and
+        continue. 0 should never be a value in the otks db, but even
+        if it is, it will never be checked if tokenless csrf is used.
+
+        If the nonce is used, store the nonce, the session id for the
+        user and the user id in the one time key database for use by
+        the csrf validator that runs in the client::inner_main
         module/function.
+
     '''
+    if client.db.config['WEB_USE_TOKENLESS_CSRF_PROTECTION']:
+        return "0"
+
     otks = client.db.getOTKManager()
     key = otks.getUniqueKey()
     # lifetime is in minutes.
@@ -776,7 +784,7 @@ class HTMLClass(HTMLInputMixin, HTMLPermissions):
         """ Get an item of this class by its item id.
         """
         # make sure we're looking at an itemid
-        if not isinstance(itemid, type(1)) and not num_re.match(itemid):
+        if not isinstance(itemid, int) and not num_re.match(itemid):
             itemid = self._klass.lookup(itemid)
 
         return HTMLItem(self._client, self.classname, itemid)
@@ -846,7 +854,7 @@ class HTMLClass(HTMLInputMixin, HTMLPermissions):
                 value = self._klass.get(nodeid, name)
                 if value is None:
                     l.append('')
-                elif isinstance(value, type([])):
+                elif isinstance(value, list):
                     l.append(':'.join(map(str, value)))
                 else:
                     l.append(str(self._klass.get(nodeid, name)))
@@ -899,8 +907,8 @@ class HTMLClass(HTMLInputMixin, HTMLPermissions):
         properties indicated by "properties" of the class named by
         "classname". The "properties" should be a comma-separated list
         (eg. 'id,name,description'). Properties defaults to all the
-        properties of a class (excluding id, creator, created and
-        activity).
+        properties of a class (excluding id, creator, created, actor,
+        and activity).
 
         You may optionally override the label displayed, the width,
         the height, the number of items per page and the field on which
@@ -984,6 +992,7 @@ class HTMLClass(HTMLInputMixin, HTMLPermissions):
             return ''
 
         return \
+            '<span class="roundup-loader"></span>\n' + \
             self.input(type="submit", name="submit_button",
                        value=self._(label), **html_kwargs) + \
             '\n' + \
@@ -1145,6 +1154,7 @@ class _HTMLItem(HTMLInputMixin, HTMLPermissions):
         Also sneak in the lastactivity and action hidden elements.
         """
         return \
+            '<span class="roundup-loader"></span>\n' + \
             self.input(type="submit", name="submit_button",
                        value=self._(label), **html_kwargs) + \
             '\n' + \
@@ -1265,7 +1275,7 @@ class _HTMLItem(HTMLInputMixin, HTMLPermissions):
                     if isinstance(prop, hyperdb.Multilink) and args[k]:
                         ml = []
                         for linkid in args[k]:
-                            if isinstance(linkid, type(())):
+                            if isinstance(linkid, tuple):
                                 sublabel = linkid[0] + ' '
                                 linkids = linkid[1]
                             else:
@@ -1399,7 +1409,7 @@ class _HTMLItem(HTMLInputMixin, HTMLPermissions):
                     # unknown event!!
                     comments['unknown'] = self._(
                         "<strong><em>This event %s is not handled"
-                        " by the history display!</em></strong>" % action)
+                        " by the history display!</em></strong>") % action
                     arg_s = '<strong><em>' + str(args) + '</em></strong>'
 
             date_s = date_s.replace(' ', '&nbsp;')
@@ -1472,8 +1482,8 @@ class _HTMLItem(HTMLInputMixin, HTMLPermissions):
         "id" property cannot be copied.
 
         """
-        exclude = ("id", "activity", "actor", "creation", "creator") \
-            + tuple(exclude)
+        # use .union to create new set, don't modify hyperdb_reserved_props
+        exclude = hyperdb.Class.hyperdb_reserved_props.union(exclude)
         query = {
             "@template": "item",
             "@note": self._("Copy of %(class)s %(id)s") % {
@@ -1887,7 +1897,7 @@ class StringHTMLProperty(HTMLProperty):
                     raise
 
         return u2s(ReStructuredText(
-            s, writer_name="html",
+            s, writer=html_writer(),
             settings_overrides=self.rst_defaults)["html_body"])
 
     def markdown(self, hyperlink=1):
@@ -3034,7 +3044,7 @@ def handleListCGIValue(value):
     """ Value is either a single item or a list of items. Each item has a
         .value that we're actually interested in.
     """
-    if isinstance(value, type([])):
+    if isinstance(value, list):
         return [value.value for value in value]
     else:
         value = value.value.strip()
@@ -3200,7 +3210,7 @@ class HTMLRequest(HTMLInputMixin):
                     self.filterspec[name] = lookupIds(db, prop,
                                                       handleListCGIValue(fv))
                 else:
-                    if isinstance(fv, type([])):
+                    if isinstance(fv, list):
                         self.filterspec[name] = [v.value for v in fv]
                     elif name == 'id':
                         # special case "id" property
@@ -3432,23 +3442,27 @@ env: %(env)s
 
     def base_javascript(self):
         return """
-<script nonce="%s" type="text/javascript">
+<script nonce="%(nonce)s" type="text/javascript">
 submitted = false;
 function submit_once() {
     if (submitted) {
         alert("Your request is being processed.\\nPlease be patient.");
         return false;
     }
+
+    window.setTimeout("submitted = false;", 5000)
+
     submitted = true;
     return true;
 }
 
 function help_window(helpurl, width, height) {
-    HelpWin = window.open('%s' + helpurl, 'RoundupHelpWindow', 'scrollbars=yes,resizable=yes,toolbar=no,height='+height+',width='+width);
+    HelpWin = window.open('%(base)s' + helpurl, 'RoundupHelpWindow', 'scrollbars=yes,resizable=yes,toolbar=no,height='+height+',width='+width);
     HelpWin.focus ()
 }
 </script>
-""" % (self._client.client_nonce, self.base)
+""" % {"base": self.base,
+       "nonce": self._client.client_nonce}
 
     def batch(self, permission='View'):
         """ Return a batch object for results from the "current search"
@@ -3591,17 +3605,64 @@ class Batch(ZTUtils.Batch):
 
 
 class TemplatingUtils:
-    """ Utilities for templating
+    """Utilities for templating
+
+        Attributes of objects of this class can be replaced by
+        calls to instance.registerUtils() and
+        instance.registerUtilMethods() in the tracker's extensions
+        directory.
+
+        The register functions will not replace attributes starting
+        with '_' or named 'client'. If you add another attribute
+        that must not be replaced, update the exclusion code in
+        both Registration methods.
+
+        Replaced functions (staticmethods) can be called from
+        templates by referencing the function from the class. If
+        local_replace() has been replaced using the extensions mechanism,
+        replacing the ``utils.local_replace()`` call in the template with::
+
+          utils.__class__.local_replace()
+
+        will access the default function. Method utils can call the
+        original methods and modify the output by using
+        self.__class__. As an example, if you replaced
+        anti_csrf_nonce(), you could call it as:
+
+          self.__class__.anti_csrf_nonce(self, lifetime=10)
+
+        to access the orginal definition.
     """
     def __init__(self, client):
+        """Dynamically register user extensions to the utils.
+        """
         self.client = client
         self._ = self.client._
 
+        # set up tracker templating utils functions defined with
+        # instance.registerUtils
+        for name, func in self.client.instance.templating_utils.items():
+            setattr(self, name, staticmethod(func))
+
+        # set up tracker defined utils methods defined with
+        # instance.registerUtilMethods
+        for name, method in \
+                self.client.instance.templating_util_methods.items():
+            setattr(self, name, method.__get__(self))
+
     def Batch(self, sequence, size, start, end=0, orphan=0, overlap=0):
+        """The Zope utils (ZTUtils) Batch method."""
         return Batch(self.client, sequence, size, start, end, orphan,
                      overlap)
 
     def anti_csrf_nonce(self, lifetime=None):
+        """return nonce used to prevent csrf in data changing requests
+
+           :param lifetime:
+              token lifetime in minutes, default is set in the
+              tracker's config.ini using the csrf_token_lifetime
+              parameter in the web section.
+        """
         return anti_csrf_nonce(self.client, lifetime=lifetime)
 
     def timestamp(self):
@@ -3614,6 +3675,19 @@ class TemplatingUtils:
     def html_quote(self, html):
         """HTML-quote the supplied text."""
         return html_escape(html)
+
+    @staticmethod
+    def local_replace(message):
+        """Placeholder method to be replaced when formatting messages
+
+           :param message:
+              the text of the message
+
+           This does nothing to the message, but it allows
+           utils.local_replace() to be placed in the html templates as
+           a hook for admins to use in their trackers.
+        """
+        return message
 
     def embed_form_fields(self, excluded_fields=None):
         """Used to create a hidden input field for each client.form element
@@ -3639,7 +3713,7 @@ class TemplatingUtils:
             pass
         else:
             raise ValueError(self._(
-                'The excluded_fields parameter is invalid.'
+                'The excluded_fields parameter is invalid. '
                 'It must have a __contains__ method.')
             )
 
@@ -3730,15 +3804,6 @@ class TemplatingUtils:
 
     """
 
-    def __getattr__(self, name):
-        """Try the tracker's templating_utils."""
-        if not hasattr(self.client.instance, 'templating_utils'):
-            # backwards-compatibility
-            raise AttributeError(name)
-        if name not in self.client.instance.templating_utils:
-            raise AttributeError(name)
-        return self.client.instance.templating_utils[name]
-
     def keywords_expressions(self, request):
         return render_keywords_expression_editor(request)
 
@@ -3797,8 +3862,9 @@ class TemplatingUtils:
 
         res = []
 
+        url_quote = self.url_quote
         base_link = "%s?@template=%s&property=%s&form=%s&date=%s" % \
-                    (request.classname, template, aproperty, form, curr_date)
+                    (request.classname, url_quote(template), url_quote(aproperty), url_quote(form), curr_date)
 
         # navigation
         # month
@@ -3904,19 +3970,29 @@ class TemplatingUtils:
            Given a file name and a dict of tokens and
            replacements, read the file from the tracker template
            directory. Then replace all tokens of the form
-           '%(token_name)s' with the values in the dict. If the
-           values dict is set to None, it acts like
-           readfile(). In addition to values passed into the
-           method, the value for the tracker base directory taken
-           from TRACKER_WEB is available as the 'base' token. The
-           client_nonce used for Content Security Policy (CSP) is
-           available as 'client_nonce'.  If a token is not in the
-           dict, an empty string is returned and an error log
-           message is logged. See readfile for an usage example.
+           '%(token_name)s' with the values in the dict.
+
+           If the values dict is set to None, it acts like
+           readfile().
+
+           If optional=False and the file is missing the NoTemplate
+           exception is raised. If optional=True the empty string is
+           returned when the file is missing. This allows building
+           generic templates that can be used with a tracker where the
+           file does not exist.
+
+           In addition to values passed into the method, the following
+           tokens are defined:
+
+           base:
+             the tracker base directory taken from TRACKER_WEB
+           client_nonce:
+             used for Content Security Policy (CSP)
+
+           If a token can not be replaced, it logs an error message
+           and it returns an empty string.
+
         """
-        # readfile() raises NoTemplate if optional = false and
-        # the file is not found. Returns empty string if file not
-        # found and optional = true. File contents otherwise.
         contents = self.readfile(name, optional=optional)
 
         if values is None or not contents: # nothing to expand

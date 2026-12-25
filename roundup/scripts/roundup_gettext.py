@@ -4,8 +4,6 @@
 
 """Extract translatable strings from tracker templates and detectors/extensions"""
 
-from __future__ import print_function
-
 import os
 import os.path as osp
 import sys
@@ -43,11 +41,13 @@ class Options:
     # defaults
     extractall = 0 # FIXME: currently this option has no effect at all.
     escape = 0
+    extract_concat = 1
     keywords = ["_", "gettext", "ngettext", "ugettext"]
     outpath = ''
     outfile = ''
     writelocations = 1
     locationstyle = GNU
+    tags = [".hint"]
     verbose = 0
     width = 10
     excludefilename = ''
@@ -64,8 +64,9 @@ TEMPLATE_FILE = "messages.pot"
 
 
 def run():
+    right_arg_count = 2
     # return unless command line arguments contain single directory path
-    if (len(sys.argv) != 2) or (sys.argv[1] in ("-h", "--help")):
+    if (len(sys.argv) != right_arg_count) or (sys.argv[1] in ("-h", "--help")):
         print(_("Usage: %(program)s <tracker home>") %
               {"program": sys.argv[0]})
         return
@@ -112,7 +113,7 @@ def run():
     make_escapes(not tokeneater_options.escape)
 
     pyfiles = []
-    for source in ["detectors", "extensions"]:
+    for source in ["detectors", "extensions", "lib"]:
         for root, _dirs, files in os.walk(os.path.join("..", source)):
             pyfiles.extend([os.path.join(root, f) for f in files if f.endswith(".py")])
 

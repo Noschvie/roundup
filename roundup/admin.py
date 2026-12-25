@@ -20,8 +20,6 @@
 
 """Administration commands for maintaining Roundup trackers.
 """
-from __future__ import print_function
-
 __docformat__ = 'restructuredtext'
 import csv
 import getopt
@@ -31,20 +29,23 @@ import os
 import re
 import shutil
 import sys
+import textwrap
+from configparser import DuplicateOptionError
 
 import roundup.instance
 from roundup import __version__ as roundup_version
 from roundup import date, hyperdb, init, password, support, token_r
-from roundup.anypy import scandir_  # noqa: F401 define os.scandir
 from roundup.anypy.my_input import my_input
 from roundup.anypy.strings import repr_export
 from roundup.configuration import (
+    ConfigurationError,
     CoreConfig,
     NoConfigError,
     Option,
     OptionUnsetError,
     OptionValueError,
     ParsingOptionError,
+    UnknownOptionsError,
     UserConfig,
 )
 from roundup.exceptions import UsageError
@@ -52,9 +53,21 @@ from roundup.i18n import _, get_translation
 from roundup.logcontext import gen_trace_id, set_processName, store_trace_reason
 
 try:
-    from UserDict import UserDict
-except ImportError:
     from collections import UserDict
+except ImportError:
+    from UserDict import UserDict
+
+
+def _safe_os_getlogin():
+    """Run os.getlogin handling OSError exception.
+
+       Used when calling @store_trace_reason to add username to string.
+    """
+    
+    try:
+        return os.getlogin()
+    except OSError:
+        return "--unknown--"
 
 
 class CommandDict(UserDict):
@@ -500,6 +513,12 @@ Command help:
         self.db_uncommitted = False
         return 0
 
+    def do_checkconfig(self, args):
+        ''"""Usage: configcheck
+             Look for incorrect options (keys) in main config.ini file.
+        """
+        self.do_genconfig(args, validate_keys=True)
+
     def do_create(self, args):
         ''"""Usage: create classname property=value ...
         Create a new entry of a given class.
@@ -873,51 +892,70 @@ Command help:
             raise UsageError(message)
         return 0
 
-    def do_genconfig(self, args, update=False):
+    def do_genconfig(self, args, update=False, validate_keys=False):
         ''"""Usage: genconfig filename
         Create a new tracker config file with default values in filename.
-        See also updateconfig.
+        See also updateconfig and checkconfig.
         """
+        if validate_keys:
+            try:
+                config = CoreConfig(self.tracker_home,
+                                    validate_keys=validate_keys)
+            except UnknownOptionsError as e:
+                print(textwrap.fill(str(e), 70, subsequent_indent="   "))
+            else:
+                print(_("No unknown options were found in config.ini."))
+            finally:
+                return
+
         if len(args) < 1:
             raise UsageError(_('Not enough arguments supplied'))
 
-        if update:
-            # load current config for writing
-            config = CoreConfig(self.tracker_home)
-
-            # change config to update settings to new defaults
-            # where prior defaults were chosen
-            default_ppdr = config._get_option(
-                'PASSWORD_PBKDF2_DEFAULT_ROUNDS')._default_value
-
-            print("")  # put a blank line before feedback
-            if config.PASSWORD_PBKDF2_DEFAULT_ROUNDS in [10000]:
-                print(_("Changing option\n"
-                        "   'password_pbkdf2_default_rounds'\n"
-                        "from old default of %(old_number)s to new "
-                        "default of %(new_number)s.") % {
-                            "old_number":
-                            config.PASSWORD_PBKDF2_DEFAULT_ROUNDS,
-                            "new_number": default_ppdr,
-                        })
-                config.PASSWORD_PBKDF2_DEFAULT_ROUNDS = default_ppdr
-
-            if default_ppdr > config.PASSWORD_PBKDF2_DEFAULT_ROUNDS:
-                print(_("Update "
-                        "'password_pbkdf2_default_rounds' "
-                        "to a number equal to or larger\n  than %s.\n") %
-                      default_ppdr)
-
-            if not config.RDBMS_MYSQL_COLLATION.startswith(
-                    config.RDBMS_MYSQL_CHARSET + "_"):
-                print(_("Check the rdbms mysql_* settings. Your charset and "
-                        "collations may need\n"
-                        "  to be changed. See upgrading instructions.\n"))
-        else:
+        if not update:
             # generate default config
             config = CoreConfig()
 
-        config.save(args[0])
+            config.save(args[0])
+            return
+
+        # load current config for writing
+        config = CoreConfig(self.tracker_home)
+
+        # change config to update settings to new defaults
+        # where prior defaults were chosen
+        default_ppdr = config._get_option(
+            'PASSWORD_PBKDF2_DEFAULT_ROUNDS')._default_value
+
+        print("")  # put a blank line before feedback
+        if config.PASSWORD_PBKDF2_DEFAULT_ROUNDS in [10000]:
+            print(_("Changing option\n"
+                    "   'password_pbkdf2_default_rounds'\n"
+                    "from old default of %(old_number)s to new "
+                    "default of %(new_number)s.") % {
+                        "old_number":
+                        config.PASSWORD_PBKDF2_DEFAULT_ROUNDS,
+                        "new_number": default_ppdr,
+                    })
+            # set the raw value as a string because that's what
+            # is written to the new file. Overwrite the old value,
+            # it's unlikley somebody parameterized this using a DEFAULT
+            # section name = value.
+            ppdr_option = config._get_option('PASSWORD_PBKDF2_DEFAULT_ROUNDS')
+            ppdr_option.set_raw(str(default_ppdr))
+
+        if default_ppdr > config.PASSWORD_PBKDF2_DEFAULT_ROUNDS:
+            print(_("Update "
+                    "'password_pbkdf2_default_rounds' "
+                    "to a number equal to or larger\n  than %s.\n") %
+                  default_ppdr)
+
+        if not config.RDBMS_MYSQL_COLLATION.startswith(
+                config.RDBMS_MYSQL_CHARSET + "_"):
+            print(_("Check the rdbms mysql_* settings. Your charset and "
+                    "collations may need\n"
+                    "  to be changed. See upgrading instructions.\n"))
+
+        config.save(args[0], raw=True)
 
     def do_get(self, args):
         ''"""Usage: get property designator[,designator]*
@@ -1270,28 +1308,29 @@ Command help:
             delimiter = ':'
 
         # import all the files
-        for dir_entry in os.scandir(import_dir):
-            filename = dir_entry.name
-            classname, ext = os.path.splitext(filename)
-            # we only care about CSV files
-            if ext != '.csv' or classname.endswith('-journals'):
-                continue
+        with os.scandir(import_dir) as dirs:
+            for dir_entry in dirs:
+                filename = dir_entry.name
+                classname, ext = os.path.splitext(filename)
+                # we only care about CSV files
+                if ext != '.csv' or classname.endswith('-journals'):
+                    continue
 
-            cl = self.get_class(classname)
+                cl = self.get_class(classname)
 
-            maxid = self.import_class(dir_entry.path, colon_separated, cl,
-                         import_dir, import_files)
+                maxid = self.import_class(dir_entry.path, colon_separated, cl,
+                             import_dir, import_files)
 
-            # import the journals
-            with open(os.path.join(import_dir, classname + '-journals.csv'), 'r') as f:
-                reader = csv.reader(f, colon_separated, lineterminator='\n')
-                cl.import_journals(reader)
+                # import the journals
+                with open(os.path.join(import_dir, classname + '-journals.csv'), 'r') as f:
+                    reader = csv.reader(f, colon_separated, lineterminator='\n')
+                    cl.import_journals(reader)
 
-            # (print to sys.stdout here to allow tests to squash it .. ugh)
-            print('setting', classname, maxid + 1, file=sys.stdout)
+                # (print to sys.stdout here to allow tests to squash it .. ugh)
+                print('setting', classname, maxid + 1, file=sys.stdout)
 
-            # set the id counter
-            self.db.setid(classname, str(maxid + 1))
+                # set the id counter
+                self.db.setid(classname, str(maxid + 1))
 
         self.db_uncommitted = True
         return 0
@@ -1316,6 +1355,7 @@ Command help:
             file_props = None
             # loop through the file and create a node for each entry
             for n, r in enumerate(reader):
+                # read the file header
                 if file_props is None:
                     file_props = r
                     continue
@@ -1329,10 +1369,11 @@ Command help:
                 nodeid = hyperdb_class.import_list(file_props, r)
                 if hasattr(hyperdb_class, 'import_files') and import_files:
                     hyperdb_class.import_files(import_dir, nodeid)
-                    maxid = max(maxid, int(nodeid))
+                
+                maxid = max(maxid, int(nodeid))
 
-                # (print to sys.stdout here to allow tests to squash it .. ugh)
-                print(file=sys.stdout)
+            # (print to sys.stdout here to allow tests to squash it .. ugh)
+            print(file=sys.stdout)
 
         return maxid
 
@@ -1488,18 +1529,10 @@ Erase it? Y/N: """) % locals())
             defns[k] = template_config[k]
 
         # install!
-        init.install(tracker_home, templates[template]['path'], settings=defns)
-
-        # Remove config_ini.ini file from tracker_home (not template dir).
-        # Ignore file not found - not all templates have
-        #   config_ini.ini files.
         try:
-            os.remove(tracker_home + "/config_ini.ini")
-        except OSError as e:  # FileNotFound exception under py3
-            if e.errno == 2:
-                pass
-            else:
-                raise
+            init.install(tracker_home, templates[template]['path'], settings=defns)
+        except ConfigurationError as e:
+            raise UsageError(e)
 
         print(_("""
 ---------------------------------------------------------------------------
@@ -2090,7 +2123,7 @@ Erase it? Y/N: """) % locals())
                 if permission.klass:
                     if permission.properties:
                         sys.stdout.write(_(
-                            ' %(description)s (%(name)s for "%(klass)s"' +
+                            ' %(description)s (%(name)s for "%(klass)s"'
                             ': %(properties)s only)\n') % d)
                         # verify that properties exist; report bad props
                         bad_props = []
@@ -2319,8 +2352,6 @@ Erase it? Y/N: """) % locals())
         With trace_search also list all directories that are
         searched for templates.
         """
-        import textwrap
-
         trace_search = False
         if args and args[0] == "trace_search":
             trace_search = True
@@ -2350,14 +2381,17 @@ Desc: %(description)s
         self.do_genconfig(args, update=True)
 
     def usageError_feedback(self, message, function):
-        print(_('Error: %s') % message)
+        print(_('\nError: %s') % message)
         print()
         print(function.__doc__)
         return 1
 
     @set_processName("roundup-admin")
     @gen_trace_id()
-    @store_trace_reason('admin')
+    @store_trace_reason("admin", extract=(
+        '"roundup-admin(%s): "' % _safe_os_getlogin() +
+        "'%s' % args[1][:2]"
+    ))
     def run_command(self, args):
         """Run a single command
         """
@@ -2433,10 +2467,6 @@ Desc: %(description)s
                 self.tracker = tracker
                 self.settings['indexer_backend'] = self.tracker.config['INDEXER']
 
-        except ValueError as message:  # noqa: F841  -- used from locals
-            self.tracker_home = ''
-            print(_("Error: Couldn't open tracker: %(message)s") % locals())
-            return 1
         except NoConfigError as message:  # noqa: F841  -- used from locals
             self.tracker_home = ''
             print(_("Error: Couldn't open tracker: %(message)s") % locals())
@@ -2445,10 +2475,19 @@ Desc: %(description)s
         except ParsingOptionError as message:  # noqa: F841 -- used from locals
             print("%(message)s" % locals())
             return 1
+        except (ConfigurationError, DuplicateOptionError,  # noqa: F841
+                ValueError) as message:
+            print(_("\nError: Couldn't open tracker: %(message)s") % locals())
+            return 1            
 
         # only open the database once!
         if not self.db:
-            self.db = tracker.open(self.name)
+            try:
+                self.db = tracker.open(self.name)
+            except OptionValueError as message:
+                print("\n%s\n" % message)
+                return 1
+                
             # don't use tracker.config["TRACKER_LANGUAGE"] here as the
             # cli operator likely wants to have i18n as set in the
             # environment.

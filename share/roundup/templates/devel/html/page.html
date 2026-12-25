@@ -7,6 +7,13 @@
   <meta http-equiv="Content-Type"
         tal:attributes="content string:text/html;; charset=${request/client/charset}" />
   <script tal:replace="structure request/base_javascript"></script>
+  <script tal:attributes="nonce request/client/client_nonce;
+			  data-sending_translation
+			  python:i18n.gettext('Sending...')"
+	  tal:content="structure
+		       python:utils.expandfile('submit_feedback.js',
+		       {'sending': ''})">
+  </script>
   <metal:x define-slot="more-javascript" />
  </head>
  <body tal:attributes="class request/classname"
@@ -163,7 +170,9 @@
         <li>
          <tal:span i18n:translate="">Login</tal:span><br/>
          <input size="10" required name="__login_name"/><br/>
-         <input size="10" spellcheck="false" type="password" required name="__login_password"/><br/>
+         <input size="10" spellcheck="false" type="password" required name="__login_password"
+		tal:attributes="required python: 'required'
+		 if not db.config.WEB_LOGIN_EMPTY_PASSWORDS else nothing"/><br/>
 	 <input name="@csrf" type="hidden"
 		tal:attributes="value python:utils.anti_csrf_nonce()">
          <input type="hidden" name="@action" value="Login"/>
