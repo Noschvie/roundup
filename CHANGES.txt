@@ -119,6 +119,10 @@ Fixed:
 
 Features:
 
+- The content of messages and files can be stored in the database when
+  using the postgresql backend. See the option content_classes in
+  section rdbms of config.ini and the new command movecontent of
+  roundup-admin.
 - issue2550930 - add support for local_replace to classic
   template. Created placeholder implementation for
   utils.local_replace() and add call to classic template. Change devel

@@ -117,6 +117,17 @@ Migrating from 2.6.0 to 2.7.0
 
 .. comment: _CVE-2026-rest_cspL:
 
+Run migrate to update the database (required, postgresql only)
+--------------------------------------------------------------
+
+Run ``roundup-admin -i <tracker_home> migrate``. It adds a table to the
+database of trackers that use the postgresql backend. An older version of
+Roundup can't open the database afterwards, so make a backup first.
+
+The table is used when you decide to store the content of messages and
+files in the database (optional). See `Storing Content in the Database
+<admin_guide.html#storing-content-in-the-database>`_.
+
 Downloads via REST binary_content allow script execution - fixed (required)
 ---------------------------------------------------------------------------
 
