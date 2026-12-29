@@ -84,7 +84,10 @@ div.EasyMDEContainer .editor-toolbar {
   border-radius: 2px 2px 0 0;
 }
 
-div.EasyMDEContainer .editor-toolbar.fullscreen { height: auto; }
+div.EasyMDEContainer .editor-toolbar.fullscreen {
+  flex-wrap: nowrap;
+  height: 50px;
+}
 
 div.EasyMDEContainer .editor-toolbar button {
   width: 28px;
