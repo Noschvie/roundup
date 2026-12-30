@@ -70,13 +70,90 @@ label.markdown-toggle:not([hidden]) {
 
 p.markdown-switch { margin: 0 0 0.5em 0; text-align: right; }
 
-/* The toolbar has text instead of icons from a web font */
-.editor-toolbar button {
-  width: auto;
-  min-width: 30px;
-  padding: 0 6px;
-  color: #333;
+/* Toolbar of the editor: small icons, the buttons for the preview are on
+   the right */
+div.EasyMDEContainer .editor-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1px;
+  padding: 2px 4px;
+  background: #efefef;
+  border: 1px solid #8f8f9d;
+  border-bottom-color: #d0d0d0;
+  border-radius: 2px 2px 0 0;
 }
+
+div.EasyMDEContainer .editor-toolbar.fullscreen {
+  flex-wrap: nowrap;
+  height: 50px;
+}
+
+div.EasyMDEContainer .editor-toolbar button {
+  width: 28px;
+  min-width: 0;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  color: #444;
+}
+
+div.EasyMDEContainer .editor-toolbar button:hover { background: #dcdcdc; border: 0; }
+
+div.EasyMDEContainer .editor-toolbar button.active { background: #d3d3ea; color: #30307f; border: 0; }
+
+div.EasyMDEContainer .editor-toolbar button:focus-visible { outline: 2px solid #30307f; }
+
+.editor-toolbar svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin: auto;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+div.EasyMDEContainer .editor-toolbar button.markdown-button-bold svg { stroke-width: 2; }
+
+div.EasyMDEContainer .editor-toolbar i.separator { height: 16px; margin: 0 4px; }
+
+div.EasyMDEContainer .editor-toolbar button.markdown-button-preview { margin-left: auto; }
+
+/* The text looks like in the plain textarea, headings have the same size */
+div.EasyMDEContainer .CodeMirror {
+  padding: 2px 4px;
+  border-color: #8f8f9d;
+  border-top: 0;
+  border-radius: 0 0 2px 2px;
+  color: #000;
+  font: 13.333px/1.35 monospace;
+}
+
+div.EasyMDEContainer .cm-s-easymde .cm-header,
+div.EasyMDEContainer .cm-s-easymde [class*="cm-header-"] {
+  color: #30307f;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+div.EasyMDEContainer .cm-s-easymde .cm-comment { background: #f3f3f3; }
+
+div.EasyMDEContainer .editor-preview {
+  padding: 4px 10px;
+  background: #fff;
+  font: 1rem/1.45 sans-serif;
+}
+
+div.EasyMDEContainer .editor-preview-side { border-color: #8f8f9d; border-top: 0; }
+
+.editor-preview h1 { font-size: 1.5em; }
+.editor-preview h2 { font-size: 1.3em; }
+.editor-preview h3 { font-size: 1.15em; }
+.editor-preview h4, .editor-preview h5, .editor-preview h6 { font-size: 1em; }
 
 /* The size of the editor can be changed like that of a textarea. The grid
    gives the additional space to the text and the preview next to it. */
