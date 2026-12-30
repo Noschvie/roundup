@@ -302,9 +302,6 @@ class Database(DatabaseContentStorage, rdbms_common.Database):
 
     dbtype = "postgres"
 
-    # version 9 adds the __content table, which only exists for postgres
-    current_db_version = 9
-
     import_savepoint_count = 0
 
     # Value is set from roundup-admin using db.config["RDBMS_SAVEPOINT_LIMIT"]
@@ -379,7 +376,6 @@ class Database(DatabaseContentStorage, rdbms_common.Database):
             # the necessary tables (in a parallel connection!)
             self.commit()
             self._add_fts_table()
-            self.create_content_table()
             self.commit()
 
     def checkpoint_data(self, savepoint="importing"):
@@ -512,10 +508,6 @@ class Database(DatabaseContentStorage, rdbms_common.Database):
         self.sql(sql)
         sql = 'alter table otks alter column otk_time type float'
         self.sql(sql)
-
-    def fix_version_8_tables(self):
-        # Add table for the content of FileClass items.
-        self.create_content_table()
 
     def add_new_columns_v2(self):
         # update existing tables to have the new actor column

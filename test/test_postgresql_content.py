@@ -7,6 +7,7 @@ import shutil
 import unittest
 
 from roundup import admin, date
+from roundup.backends import rdbms_common
 from roundup.backends.blobfiles import FileStorage
 from roundup.cgi import client
 from roundup.cgi.exceptions import NotModified
@@ -75,12 +76,6 @@ class postgresqlDBTestContent(ContentOpener, DBTest,
         DBTest.tearDown(self)
         config.RDBMS_CONTENT_CLASSES = ''
         postgresqlOpener.tearDown(self)
-
-    def testUpgrade_8_to_9(self):
-        # The downgrade drops the table with the content. So only run it
-        # when it is needed by the tests for older versions.
-        if hasattr(self, "downgrade_only"):
-            postgresqlAdditionalDBTest.testUpgrade_8_to_9(self)
 
     def testDestroyBlob(self):
         f1 = self.db.file.create(content='hello', type="text/plain")
@@ -154,6 +149,45 @@ class postgresqlContentTest(ContentOpener, unittest.TestCase):
         self.assertIn('ERROR reading file', self.db.msg.get(nodeid, 'content'))
         # the transaction is still usable
         self.assertEqual(self.db.msg.get(nodeid, 'id'), nodeid)
+
+    def test_table_is_added(self):
+        # an existing tracker has the current schema version already
+        self.db.sql('drop table __content')
+        self.db.commit()
+        self.db.close()
+        self.db = self.open()
+        self.assertFalse(self.db.db_version_updated)
+        msg = self.db.msg.create(content='x')
+        self.db.commit()
+        self.assertEqual(self.rows('msg', msg), [(0, 1)])
+
+    def test_schema_version_of_roundup(self):
+        # The version belongs to Roundup. A newer release must be able to
+        # change its tables, and the content has to survive that.
+        self.assertEqual(self.db.current_db_version,
+                         rdbms_common.Database.current_db_version)
+        msg = self.db.msg.create(content='x')
+        self.db.commit()
+        self.db.close()
+
+        upgraded = []
+
+        class NewRelease(self.module.Database):
+            current_db_version = self.module.Database.current_db_version + 1
+
+            def upgrade_db(self):
+                if self.database_schema['version'] < self.current_db_version:
+                    self.sql('alter table otks add new_column integer')
+                    upgraded.append(1)
+                return super().upgrade_db()
+
+        self.db = NewRelease(config, 'admin')
+        setupSchema(self.db, 0, self.module)
+        self.assertEqual(upgraded, [1])
+        self.assertEqual(self.db.database_schema['version'],
+                         NewRelease.current_db_version)
+        self.assertEqual(self.db.msg.get(msg, 'content'), 'x')
+        self.assertEqual(self.rows('msg', msg), [(0, 1)])
 
     def test_wrong_option(self):
         self.db.close()
