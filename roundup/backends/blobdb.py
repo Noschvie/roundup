@@ -11,6 +11,11 @@ on the option: content in the table is always preferred, content that
 is not in the table is read from the file system.  So a tracker can
 change the option at any time and move existing content later using
 "roundup-admin movecontent".
+
+The table is not part of the schema version of Roundup
+(current_db_version), it is created when the tracker is opened. Roundup
+ignores tables it does not know, and the name can't collide with the
+table of a class because class names start with a letter.
 """
 __docformat__ = 'restructuredtext'
 
@@ -32,8 +37,15 @@ class DatabaseContentStorage(FileStorage):
     # Only used when writing. Reading works with chunks of any size.
     content_chunk_size = 1024 * 1024
 
-    def create_content_table(self):
-        self.sql('CREATE TABLE __content (_class VARCHAR(255) NOT NULL, '
+    def ensure_content_table(self):
+        """Create the table if the database does not have it yet."""
+        self.sql("select to_regclass('__content')")
+        if self.sql_fetchone()[0]:
+            return
+        # several processes may open the tracker at the same time
+        self.sql("select pg_advisory_xact_lock(hashtext('__content'))")
+        self.sql('CREATE TABLE IF NOT EXISTS __content '
+                 '(_class VARCHAR(255) NOT NULL, '
                  '_itemid INTEGER NOT NULL, _offset BIGINT NOT NULL, '
                  '_data BYTEA NOT NULL, '
                  'PRIMARY KEY (_class, _itemid, _offset))')
@@ -256,6 +268,8 @@ class DatabaseContentStorage(FileStorage):
     # hooks into the RDBMS backend
     #
     def post_init(self):
+        # Changes of the tracker schema access the table.
+        self.ensure_content_table()
         super(DatabaseContentStorage, self).post_init()
         self.check_content_classes()
 

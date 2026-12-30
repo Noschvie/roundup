@@ -2013,8 +2013,10 @@ Deciding by class is possible, e.g. only ``msg``.
 To move an existing tracker:
 
 1. Make a backup of the database and the tracker home.
-2. Run ``roundup-admin -i <tracker_home> migrate``. An older version of
-   Roundup can't open the database after this.
+2. Run ``roundup-admin -i <tracker_home> migrate``. This also adds the
+   table for the content. It does not change the schema version, so a
+   version of Roundup without this feature can still open the database,
+   but it can't read content that is stored there.
 3. Set ``content_classes = msg, file`` in section ``rdbms`` of
    ``config.ini`` and restart the web and email frontends. New content is
    stored in the database now, existing content is read from the files.
