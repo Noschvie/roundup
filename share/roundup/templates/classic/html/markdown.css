@@ -1,11 +1,10 @@
 /* Messages rendered as markdown and the markdown editor */
 
+/* same font as a message in plain text, which is shown in a pre element */
 div.markdown {
-  max-width: 60em;
   overflow-x: auto;
   overflow-wrap: break-word;
-  font-family: sans-serif;
-  line-height: 1.45;
+  font-family: monospace;
 }
 
 div.markdown h1 { font-size: 1.5em; }
@@ -39,7 +38,7 @@ table.messages .markdown table th, table.messages .markdown table td,
   border: 1px solid #ccc;
   background: transparent;
   color: inherit;
-  font-family: sans-serif;
+  font-family: monospace;
   font-weight: normal;
   vertical-align: top;
 }
@@ -145,7 +144,8 @@ div.EasyMDEContainer .cm-s-easymde .cm-comment { background: #f3f3f3; }
 div.EasyMDEContainer .editor-preview {
   padding: 4px 10px;
   background: #fff;
-  font: 1rem/1.45 sans-serif;
+  color: #000;
+  font: 13px/normal monospace;
 }
 
 div.EasyMDEContainer .editor-preview-side { border-color: #8f8f9d; border-top: 0; }
