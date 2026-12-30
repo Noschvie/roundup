@@ -5,14 +5,31 @@
 #                                          for an image with your tracker
 #   ghcr.io/<owner>/roundup:<tag>-classic  with a tracker using the classic
 #                                          template
+#
+# Afterwards delete the images that are no longer needed. A pull request
+# that changes this cleanup only lists what would be deleted.
 name: container-images
 
 on:
   push:
     branches: [ content-in-database-2.6.0 ]
+  pull_request:
+    branches: [ content-in-database-2.6.0 ]
+    paths:
+      - .github/workflows/container-images.yml
+      - .github/scripts/cleanup_images.py
 
 permissions:
   contents: read
+
+env:
+  # Images with a tag are always kept. Add images here that are used by
+  # digest, so that they are kept when a newer build takes over their tag.
+  CLEANUP_OPTIONS: >-
+    --package roundup
+    --keep sha256:0780f54c5f1d22562ea349054c271b2f933cd868be308f058286a898f2c56d4f
+    --obsolete-tag 2.6.0-db
+    --obsolete-tag 2.6.0-db-classic
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -20,6 +37,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -62,3 +80,41 @@ jobs:
           echo "$TOKEN" | docker login ghcr.io -u "$OWNER" --password-stdin
           docker push "$IMAGE"
           docker push "$IMAGE-classic"
+
+  cleanup:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Delete old images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+        # CLEANUP_OPTIONS is a list of options, so it must not be quoted
+        run: python3 .github/scripts/cleanup_images.py --owner "$OWNER" $CLEANUP_OPTIONS --delete
+
+  cleanup-preview:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: List old images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+        # CLEANUP_OPTIONS is a list of options, so it must not be quoted
+        run: python3 .github/scripts/cleanup_images.py --owner "$OWNER" $CLEANUP_OPTIONS
