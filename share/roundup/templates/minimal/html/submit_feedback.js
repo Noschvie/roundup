@@ -59,12 +59,17 @@ function form_submit_handler(event) {
     }
   }
 
-  /* Force clear after 10 seconds: handles case where server is hung
+  /* Force clear after 2 minutes: handles case where server is hung
      and user wants to retry, or some submit event js validation error
      fired but did not reset submit button. Allows user to try to
-     recover. */
+     recover. The delay must be longer than the upload of a large
+     file, as a second click submits the form again. */
 
-  window.setTimeout(reset, 10000);
+  window.setTimeout(reset, 120000);
+
+  /* Clear if the user returns with the back button and the browser
+     restores the page as it was when it was left. */
+  window.addEventListener('pageshow', reset, {once: true});
 }
 
 function get_sending_translation(submitter) {
